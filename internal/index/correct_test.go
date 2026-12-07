@@ -50,7 +50,8 @@ func TestCorrect(t *testing.T) {
 		fixes  []Correction
 	}{
 		{"permafrsot", false, "permafrost", []Correction{{"permafrsot", "permafrost"}}},
-		{"Schrodingr", false, "schrodinger", []Correction{{"schrodingr", "schrodinger"}}},
+		{"Schrodingr", false, "schrödinger", []Correction{{"schrodingr", "schrödinger"}}},
+		{"Schroedingr", false, "schrödinger", []Correction{{"schroedingr", "schrödinger"}}},
 		{"Besancn", false, "besancon", []Correction{{"besancn", "besancon"}}},
 		{"Besançn", false, "besancon", []Correction{{"besancn", "besancon"}}},
 		{"+permafrsot roads -metahne", false, "+permafrost roads -methane", []Correction{{"permafrsot", "permafrost"}, {"metahne", "methane"}}},

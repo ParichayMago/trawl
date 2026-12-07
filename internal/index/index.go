@@ -26,8 +26,9 @@ import (
 // by their year folders; version 9 keeps the modification day when it falls
 // within the year folder's year; version 10 indexes several folders; version
 // 11 puts a header with the folders and a checksum before the index; version
-// 12 folds accents and keeps combining marks inside words.
-const formatVersion = 12
+// 12 folds accents and keeps combining marks inside words; version 13 keeps
+// umlauts.
+const formatVersion = 13
 
 // BM25 parameters; these are the commonly used defaults.
 const (
@@ -806,34 +807,57 @@ func occurrences(postings map[string]*Postings, words []string, exact bool) map[
 	return counts
 }
 
-// expand returns the postings of word and, unless exact is set, of the
-// indexed words with the same stem; or, if word ends in "*", of every word
-// starting with what comes before.
+// expand returns the postings of each spelling of word (see spellings) and,
+// unless exact is set, of the indexed words with the same stem as one of
+// them; or, if word ends in "*", of every word starting with a spelling of
+// what comes before.
 func expand(postings map[string]*Postings, word string, exact bool) []*Postings {
-	prefix, ok := strings.CutSuffix(word, "*")
-	if !ok {
+	prefix, isPrefix := strings.CutSuffix(word, "*")
+	if isPrefix {
+		keys := spellings(prefix)
 		var out []*Postings
-		if ps := postings[word]; ps != nil {
-			out = append(out, ps)
-		}
-		if exact || !hasForms(word) {
-			return out
-		}
-		// Every form of a word starts with its stem but for the last letter
-		// (study and studies with studi), except for a few exceptions.
-		s := stem(word)
-		start := s[:len(s)-1]
 		for w, ps := range postings {
-			if w != word && (strings.HasPrefix(w, start) || w[0] == s[0] && stemExceptions[w] != "") && stem(w) == s {
-				out = append(out, ps)
+			for _, k := range keys {
+				if strings.HasPrefix(w, k) {
+					out = append(out, ps)
+					break
+				}
 			}
 		}
 		return out
 	}
+	keys := spellings(word)
 	var out []*Postings
-	for w, ps := range postings {
-		if strings.HasPrefix(w, prefix) {
+	seen := make(map[string]bool)
+	for _, k := range keys {
+		if ps := postings[k]; ps != nil {
 			out = append(out, ps)
+			seen[k] = true
+		}
+	}
+	if exact {
+		return out
+	}
+	// Every form of a word starts with its stem but for the last letter
+	// (study and studies with studi), except for a few exceptions.
+	var stems []string
+	for _, k := range keys {
+		if hasForms(k) {
+			stems = append(stems, stem(k))
+		}
+	}
+	if len(stems) == 0 {
+		return out
+	}
+	for w, ps := range postings {
+		if seen[w] {
+			continue
+		}
+		for _, s := range stems {
+			if (strings.HasPrefix(w, s[:len(s)-1]) || w[0] == s[0] && stemExceptions[w] != "") && stem(w) == s {
+				out = append(out, ps)
+				break
+			}
 		}
 	}
 	return out
@@ -920,14 +944,14 @@ func Snippet(path, query string, width int) (int, string) {
 	}
 	matches := make([][]match, len(lines))
 	for ti, t := range terms {
-		stems := make([]string, len(t.words))
+		qs := make([]queryWord, len(t.words))
 		for j, w := range t.words {
-			stems[j] = stem(w)
+			qs[j] = newQueryWord(w)
 		}
 		for i := 0; i+len(t.words) <= len(tokens); i++ {
 			ok, asTyped := true, true
-			for j, w := range t.words {
-				match, exact := matchWord(tokens[i+j].word, tokens[i+j].stem, w, stems[j])
+			for j := range t.words {
+				match, exact := qs[j].match(tokens[i+j].word, tokens[i+j].stem)
 				if !match {
 					ok = false
 					break

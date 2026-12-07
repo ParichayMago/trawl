@@ -967,7 +967,7 @@ func TestSearchCorrectsWordsInNoNote(t *testing.T) {
 		notice     string
 	}{
 		{[]string{"permafrsot"}, "thaw.md", "Permafrost thaw under the roads.", `No note has "permafrsot"; showing "permafrost" instead.` + "\n"},
-		{[]string{"Schrodingr"}, "names.md", "Schrödinger visited Besançon.", `No note has "schrodingr"; showing "schrodinger" instead.` + "\n"},
+		{[]string{"Schrodingr"}, "names.md", "Schrödinger visited Besançon.", `No note has "schrodingr"; showing "schrödinger" instead.` + "\n"},
 		{[]string{"Besancn", "visited"}, "names.md", "Schrödinger visited Besançon.", `No note has "besancn"; showing "besancon" instead.` + "\n"},
 		{[]string{"thaw", "roads"}, "thaw.md", "Permafrost thaw under the roads.", ""},
 	} {

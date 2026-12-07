@@ -104,18 +104,44 @@ func queryTokens(text []rune) []string {
 	return words
 }
 
-// matchWord reports whether the token tok, whose stem is tokStem, matches the
-// query word w, whose stem is wStem, and whether it does as typed. A token
-// matches as typed if it is w or, when w ends in "*", if it starts with what
-// comes before; it also matches if it is another form of w.
-func matchWord(tok, tokStem, w, wStem string) (match, asTyped bool) {
-	if prefix, ok := strings.CutSuffix(w, "*"); ok {
-		return strings.HasPrefix(tok, prefix), true
+// queryWord is a query word prepared for matching tokens one by one, the
+// way expand matches indexed words.
+type queryWord struct {
+	keys   []string // its spellings
+	stems  []string // the stems of those that have other forms
+	prefix bool     // whether the keys are prefixes
+}
+
+func newQueryWord(w string) queryWord {
+	var q queryWord
+	w, q.prefix = strings.CutSuffix(w, "*")
+	q.keys = spellings(w)
+	if !q.prefix {
+		for _, k := range q.keys {
+			if hasForms(k) {
+				q.stems = append(q.stems, stem(k))
+			}
+		}
 	}
-	if tok == w {
-		return true, true
+	return q
+}
+
+// match reports whether the token tok, whose stem is tokStem, matches q, and
+// whether it does as typed: a token matches as typed if it is a spelling of
+// q or, for a prefix, starts with one, and it also matches if it is another
+// form of a spelling.
+func (q queryWord) match(tok, tokStem string) (match, asTyped bool) {
+	for _, k := range q.keys {
+		if tok == k || q.prefix && strings.HasPrefix(tok, k) {
+			return true, true
+		}
 	}
-	return hasForms(w) && tokStem == wStem, false
+	for _, s := range q.stems {
+		if tokStem == s {
+			return true, false
+		}
+	}
+	return false, false
 }
 
 // hasForms reports whether search looks for the other forms of the query

@@ -46,6 +46,11 @@ finds Straße, `soren` finds Søren, `coeur` finds cœur. This holds however
 the accent was written, including text pasted from a PDF, where an ö often
 arrives as an o followed by a separate accent mark, and ligatures such as ﬁ.
 
+The German umlauts also match their spelled-out form, in both directions:
+`Mueller` finds Müller, `Schroedinger` finds Schrödinger, and `Köhler`
+finds Koehler. `Muller` finds Müller but not Mueller, so that a plain vowel
+never stands for one followed by e; otherwise `pot` would find poet.
+
 A word also finds its other English forms: `glacier` finds glaciers, `bee`
 finds bees, `drill` finds drilled and drilling, and `studies` finds study.
 Notes with the word spelled as you typed it come first, so `glacier` lists

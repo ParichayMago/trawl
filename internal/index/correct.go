@@ -20,9 +20,10 @@ type Correction struct {
 // alone a word that is in some note's text.
 //
 // Closest means the fewest letters added, removed, changed or swapped with
-// the next one: at most one for words of three to five letters and two for
-// longer ones. Shorter words, words with digits and words ending in "*" are
-// left alone. Among equally close words the one in the most notes wins.
+// the next one, at most one for words of three to five letters and two for
+// longer ones, taking an umlaut for its bare vowel or for the vowel followed
+// by e. Shorter words, words with digits and words ending in "*" are left
+// alone. Among equally close words the one in the most notes wins.
 func (idx *Index) Correct(query string, titles bool) (string, []Correction) {
 	words := idx.Words
 	if titles {
@@ -73,7 +74,8 @@ func closest(words map[string]*Postings, w string) string {
 	if strings.HasSuffix(w, "*") || strings.IndexFunc(w, unicode.IsDigit) >= 0 {
 		return ""
 	}
-	q := []rune(w)
+	// An umlaut counts as the same letter as its bare vowel, as in search.
+	q := []rune(withoutUmlauts(w))
 	limit := 0
 	switch {
 	case len(q) > 5:
@@ -94,7 +96,11 @@ func closest(words map[string]*Postings, w string) string {
 		if abs(utf8.RuneCountInString(v)-len(q)) > limit || strings.IndexFunc(v, unicode.IsDigit) >= 0 {
 			continue
 		}
-		if d := editDistance(q, []rune(v), limit); d <= limit {
+		d := editDistance(q, []rune(withoutUmlauts(v)), limit)
+		if spelled := umlautsSpelledOut(v); spelled != v {
+			d = min(d, editDistance(q, []rune(spelled), limit))
+		}
+		if d <= limit {
 			found = append(found, candidate{v, d, len(ps.Docs)})
 		}
 	}

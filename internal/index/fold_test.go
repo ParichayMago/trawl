@@ -10,9 +10,12 @@ import (
 
 func TestFold(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
-		{"Schrödinger", "schrodinger"},
-		{"Schro\u0308dinger", "schrodinger"}, // o + combining diaeresis, as pasted from a PDF
-		{"Müller", "muller"},
+		{"Schrödinger", "schrödinger"},
+		{"Schro\u0308dinger", "schrödinger"}, // o + combining diaeresis, as pasted from a PDF
+		{"Müller", "müller"},
+		{"MÜLLER", "müller"},
+		{"Noël", "noel"}, // only a, o and u keep their dots
+		{"u\u0308\u0301", "ü"},
 		{"Besançon", "besancon"},
 		{"Lefèvre", "lefevre"},
 		{"Straße", "strasse"},
@@ -38,7 +41,7 @@ func TestFold(t *testing.T) {
 
 func TestTokenizeKeepsCombiningMarksInWords(t *testing.T) {
 	got := Tokenize("Erwin Schro\u0308dinger's cat, \u0301alone, नमस्ते दुनिया")
-	want := []string{"erwin", "schrodinger", "s", "cat", "alone", "नमस्ते", "दुनिया"}
+	want := []string{"erwin", "schrödinger", "s", "cat", "alone", "नमस्ते", "दुनिया"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Tokenize = %q, want %q", got, want)
 	}

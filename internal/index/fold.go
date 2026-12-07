@@ -10,10 +10,12 @@ import (
 
 // fold reduces a word to the form that is indexed and searched for, so that
 // spellings people treat as the same word match: it lowercases, takes accents
-// off ("Schrödinger" whether the ö is one character or, as in text pasted
-// from a PDF, an o followed by a combining diaeresis), splits ligatures ("ﬁ"),
-// turns full-width letters into ordinary ones, and spells out letters such as
-// ß, æ and ø the way they are written without them.
+// off ("Besançon" becomes "besancon"), splits ligatures ("ﬁ"), turns
+// full-width letters into ordinary ones, and spells out letters such as ß, æ
+// and ø the way they are written without them. The umlauts ä, ö and ü stay,
+// so that search can also match them written as ae, oe and ue (see
+// spellings), in whichever way they were written: as one character or, as in
+// text pasted from a PDF, as a, o or u followed by a combining diaeresis.
 //
 // Only the general-purpose accents are taken off. The vowel signs and other
 // marks of scripts such as Devanagari or Thai stay, since without them
@@ -23,11 +25,18 @@ func fold(word string) string {
 		return strings.ToLower(word)
 	}
 	var b strings.Builder
+	base := rune(0) // the last letter written
 	for _, r := range norm.NFKD.String(word) {
+		if r == '\u0308' && (base == 'a' || base == 'o' || base == 'u') {
+			b.WriteRune(r)
+			base = 0
+			continue
+		}
 		if isAccent(r) {
 			continue
 		}
 		r = unicode.ToLower(r)
+		base = r
 		if s, ok := spelledOut[r]; ok {
 			b.WriteString(s)
 		} else {
