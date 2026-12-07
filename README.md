@@ -54,6 +54,23 @@ the other way round. This covers plurals and the -s, -ed and -ing endings,
 not irregular forms such as mice for mouse, and not endings that change what
 a word means, so `experiment` doesn't find experience.
 
+A word that is in none of your notes, in any form, is taken for a typing
+slip: trawl searches for the closest word that is in your notes instead, and
+says so before the results:
+
+    $ trawl search permafrsot
+    No note has "permafrsot"; showing "permafrost" instead.
+
+Closest means the fewest letters added, left out, changed or swapped with the
+next one, at most one for a word of three to five letters and at most two for
+a longer one; if several words are as close, the one in the most notes wins.
+This works for names too, so `Schrodingr` finds Schrödinger and `Besancn`
+finds Besançon, and for the words of a phrase and for words marked with `+`
+or `-`. Words of one or two letters, words with digits and words ending in
+`*` are never changed, and if no word is close enough the search goes ahead
+as typed. With `--title`, a word that is in some note's text, though not in a
+title, is left as it is.
+
 To find words standing together, put them in quotes. Only notes containing
 the phrase are listed:
 

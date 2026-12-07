@@ -945,3 +945,47 @@ func TestWhenAndByteSize(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchCorrectsWordsInNoNote(t *testing.T) {
+	notes := t.TempDir()
+	for name, body := range map[string]string{
+		"thaw.md":  "Permafrost thaw under the roads.",
+		"names.md": "Schrödinger visited Besançon.",
+	} {
+		if err := os.WriteFile(filepath.Join(notes, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+	for _, c := range []struct {
+		args       []string
+		note, line string
+		notice     string
+	}{
+		{[]string{"permafrsot"}, "thaw.md", "Permafrost thaw under the roads.", `No note has "permafrsot"; showing "permafrost" instead.` + "\n"},
+		{[]string{"Schrodingr"}, "names.md", "Schrödinger visited Besançon.", `No note has "schrodingr"; showing "schrodinger" instead.` + "\n"},
+		{[]string{"Besancn", "visited"}, "names.md", "Schrödinger visited Besançon.", `No note has "besancn"; showing "besancon" instead.` + "\n"},
+		{[]string{"thaw", "roads"}, "thaw.md", "Permafrost thaw under the roads.", ""},
+	} {
+		out.Reset()
+		errOut.Reset()
+		if code := run(append([]string{"search", "--index", indexFile}, c.args...), &out, &errOut); code != 0 {
+			t.Fatalf("search %q exit %d: %s", c.args, code, errOut.String())
+		}
+		if got := out.String(); !strings.Contains(got, c.note+":1\n        "+c.line+"\n") {
+			t.Errorf("search %q output = %q, want %s with its line", c.args, got, c.note)
+		}
+		if got := errOut.String(); got != c.notice {
+			t.Errorf("search %q said %q, want %q", c.args, got, c.notice)
+		}
+	}
+
+	errOut.Reset()
+	if code := run([]string{"search", "--index", indexFile, "qwxzv"}, &out, &errOut); code != 1 || errOut.String() != "No matching notes.\n" {
+		t.Errorf("search for a word with nothing close = exit %d, %q", code, errOut.String())
+	}
+}

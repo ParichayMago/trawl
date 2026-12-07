@@ -33,10 +33,12 @@ Usage:
                                      list the notes that best match WORDs
                                      or their other forms (glacier finds
                                      glaciers), those with WORDs as typed
-                                     first; every note listed contains each
-                                     quoted PHRASE, its words in a row, and
-                                     each +WORD, and none of the -WORDs or
-                                     -PHRASEs;
+                                     first; a WORD in no note is replaced
+                                     by the closest one that is (permafrsot
+                                     by permafrost); every note listed
+                                     contains each quoted PHRASE, its words
+                                     in a row, and each +WORD, and none of
+                                     the -WORDs or -PHRASEs;
                                      --title looks only at note titles;
                                      --tag looks only at notes tagged TAG;
                                      --from and --to only at notes dated
@@ -416,6 +418,10 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 		patterns = append(patterns, p)
 	}
 
+	query, fixes := idx.Correct(query, *titles)
+	for _, f := range fixes {
+		fmt.Fprintf(stderr, "No note has %q; showing %q instead.\n", f.From, f.To)
+	}
 	show := func(path string) (int, string) { return index.Snippet(path, query, 100) }
 	if *titles || listing {
 		show = index.Title
