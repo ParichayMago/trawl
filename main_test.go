@@ -398,3 +398,43 @@ func TestSearchDateRange(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchInFolder(t *testing.T) {
+	notes := t.TempDir()
+	for _, name := range []string{"2019/a.md", "2019/interviews/b.md", "2019/drafts/c.md", "2020/drafts/d.md", "2020/e.md"} {
+		p := filepath.Join(notes, filepath.FromSlash(name))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte("permafrost"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+	search := func(args ...string) (int, string, string) {
+		out.Reset()
+		errOut.Reset()
+		code := run(append([]string{"search", "--index", indexFile}, args...), &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
+	count := func(s string) int { return strings.Count(s, ".md") }
+
+	if code, got, stderr := search("permafrost", "--in", "2019/interviews"); code != 0 || count(got) != 1 || !strings.Contains(got, "b.md") {
+		t.Errorf("--in 2019/interviews: exit %d, output %q, stderr %q", code, got, stderr)
+	}
+	if code, got, _ := search("permafrost", "--in", filepath.Join(notes, "2019")); code != 0 || count(got) != 3 {
+		t.Errorf("--in with an absolute path: exit %d, output %q", code, got)
+	}
+	if code, got, _ := search("--in", "*/drafts"); code != 0 || count(got) != 2 {
+		t.Errorf("listing --in */drafts: exit %d, output %q", code, got)
+	}
+	code, _, stderr := search("permafrost", "--in", "drafts")
+	if code != 1 || !strings.Contains(stderr, "no notes under drafts") || !strings.Contains(stderr, "--in '**/drafts'") {
+		t.Errorf("--in drafts: exit %d, stderr %q; want a hint about **/drafts", code, stderr)
+	}
+	if code, _, stderr := search("permafrost", "--in", t.TempDir()); code != 2 || !strings.Contains(stderr, "not inside the notes folder") {
+		t.Errorf("--in outside the notes: exit %d, stderr %q", code, stderr)
+	}
+}

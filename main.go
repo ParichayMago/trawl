@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -21,7 +22,8 @@ Usage:
                                      build the index for the notes in DIR;
                                      --skipped lists files left out and why
   trawl search [--index FILE] [-n N] [--title] [--tag TAG]...
-               [--from DATE] [--to DATE] [+|-]WORD... [+|-]"PHRASE"...
+               [--from DATE] [--to DATE] [--in FOLDER]...
+               [+|-]WORD... [+|-]"PHRASE"...
                                      list the notes that best match WORDs;
                                      every note listed contains each quoted
                                      PHRASE word for word and each +WORD,
@@ -31,8 +33,11 @@ Usage:
                                      --from and --to only at notes dated
                                      within that span (DATE is a year, month
                                      or day: 2019, 2019-03 or 2019-03-12);
-                                     with --tag, --from or --to and no WORDs,
-                                     every such note is listed
+                                     --in only at notes under FOLDER, which
+                                     counts from the notes folder and may
+                                     use * for one folder, ** for any number;
+                                     with --tag, --from, --to or --in and no
+                                     WORDs, every such note is listed
 
 The index is stored in %s
 unless --index or the TRAWL_INDEX environment variable says otherwise.
@@ -225,13 +230,13 @@ func searchQuery(args []string) string {
 	return strings.Join(parts, " ")
 }
 
-const searchUsage = `usage: trawl search [--index FILE] [-n N] [--title] [--tag TAG]... [--from DATE] [--to DATE] [+|-]WORD... [+|-]"PHRASE"...`
+const searchUsage = `usage: trawl search [--index FILE] [-n N] [--title] [--tag TAG]... [--from DATE] [--to DATE] [--in FOLDER]... [+|-]WORD... [+|-]"PHRASE"...`
 
-// tagList collects the values of a flag that may be given more than once.
-type tagList []string
+// multiFlag collects the values of a flag that may be given more than once.
+type multiFlag []string
 
-func (t *tagList) String() string     { return strings.Join(*t, ",") }
-func (t *tagList) Set(v string) error { *t = append(*t, v); return nil }
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 func runSearch(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trawl search", flag.ContinueOnError)
@@ -239,10 +244,11 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 	indexPath := fs.String("index", defaultIndexPath(), "index `file` to read")
 	limit := fs.Int("n", 10, "show at most `N` notes (0 for all)")
 	titles := fs.Bool("title", false, "look only at note titles: the front matter title, else the first heading, else the file name")
-	var tags tagList
+	var tags, folders multiFlag
 	fs.Var(&tags, "tag", "look only at notes tagged `TAG` in their front matter (repeat for several)")
 	from := fs.String("from", "", "look only at notes dated on or after `DATE` (2019, 2019-03 or 2019-03-12)")
 	to := fs.String("to", "", "look only at notes dated on or before `DATE` (2021 means to the end of 2021)")
+	fs.Var(&folders, "in", "look only at notes under `FOLDER`, relative to the notes folder; * matches any one folder and ** any number (repeat for several)")
 	words, err := parseInterspersed(fs, args, unknownFlag(fs))
 	if err != nil {
 		return 2
@@ -253,11 +259,11 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	query := searchQuery(words)
-	filtered := len(tags) > 0 || first != "" || last != ""
+	filtered := len(tags) > 0 || first != "" || last != "" || len(folders) > 0
 	listing := filtered && !index.Searchable(query)
 	switch {
 	case listing:
-		// Every note with the tags is wanted unless -n says otherwise.
+		// Every note that passes the filters is wanted unless -n says otherwise.
 		limitSet := false
 		fs.Visit(func(f *flag.Flag) { limitSet = limitSet || f.Name == "n" })
 		if !limitSet {
@@ -288,12 +294,30 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
+	cwd, _ := os.Getwd()
+	var patterns []string
+	for _, f := range folders {
+		p, err := idx.FolderPattern(f, cwd)
+		if err != nil {
+			fmt.Fprintf(stderr, "trawl: --in: %v\n", err)
+			return 2
+		}
+		if !idx.HasFolder(p) {
+			fmt.Fprintf(stderr, "trawl: no notes under %s in %s", f, idx.Root)
+			if !strings.ContainsAny(p, "*?[") {
+				fmt.Fprintf(stderr, "; for folders named %s at any depth use --in '**/%s'", path.Base(p), path.Base(p))
+			}
+			fmt.Fprintln(stderr)
+			return 1
+		}
+		patterns = append(patterns, p)
+	}
 
 	show := func(path string) (int, string) { return index.Snippet(path, query, 100) }
 	if *titles || listing {
 		show = index.Title
 	}
-	results := idx.Find(query, index.Options{Titles: *titles, Tags: tags, From: first, To: last}, *limit)
+	results := idx.Find(query, index.Options{Titles: *titles, Tags: tags, From: first, To: last, Folders: patterns}, *limit)
 	if len(results) == 0 {
 		fmt.Fprintln(stderr, "No matching notes.")
 		return 1

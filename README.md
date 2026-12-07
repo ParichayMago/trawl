@@ -91,6 +91,26 @@ its file name, as in `2019-03-12-interview-miriam-katz-on-methane.md` or
 `20190312 interview.md`; or, failing both, the day the file was last changed
 when `trawl index` ran.
 
+To stay inside a folder, add `--in`. The folder counts from your notes
+folder and includes everything below it:
+
+    trawl search permafrost --in 2019
+    trawl search permafrost --in 2019/interviews
+
+In a folder name, `*` matches any one folder and `**` any number of them,
+so these find the drafts folder of every year, and every folder called drafts
+at any depth:
+
+    trawl search permafrost --in '*/drafts'
+    trawl search permafrost --in '**/drafts'
+
+Keep the quotes around wildcards; otherwise, when you are inside your notes
+folder, the shell expands them before trawl sees them. Give `--in` more than
+once to search several folders. Case doesn't matter. An absolute path or one
+starting with `.` or `..` counts from where you are instead, so
+`trawl search permafrost --in .` searches the folder you're in. As with tags
+and dates, `--in` with no search words lists every note in the folder.
+
 Each hit shows its score, the full path to the note with a line number
 (`path:412`, which most editors and terminals can jump to), and that line.
 The line shown is the one containing the most of your quoted phrases, then the

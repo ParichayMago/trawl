@@ -316,9 +316,14 @@ type Options struct {
 	// them, both days included; DateRange makes them from partial dates. An
 	// empty bound leaves that side open.
 	From, To string
+	// Folders limits the search to notes anywhere under a folder matching
+	// one of these patterns, as made by FolderPattern: slash-separated paths
+	// relative to the notes folder, ignoring case, where a part may use the
+	// wildcards of path.Match and "**" stands for any number of folders.
+	Folders []string
 }
 
-// Find is Search with options. When opt sets tags or dates the query may be
+// Find is Search with options. When opt sets tags, dates or folders the query may be
 // empty, or hold only words to leave out; Find then lists every note the
 // options allow, minus those with a left-out word, oldest first and with a
 // score of 0.
@@ -343,9 +348,17 @@ func (idx *Index) Find(query string, opt Options, limit int) []Result {
 				return false
 			}
 		}
-		return true
+		if len(opt.Folders) == 0 {
+			return true
+		}
+		for _, f := range opt.Folders {
+			if inFolder(idx.Docs[doc].Path, f) {
+				return true
+			}
+		}
+		return false
 	}
-	filtered := len(tags) > 0 || opt.From != "" || opt.To != ""
+	filtered := len(tags) > 0 || opt.From != "" || opt.To != "" || len(opt.Folders) > 0
 	return idx.search(query, limit, words, totalLen, length, allowed, filtered)
 }
 
