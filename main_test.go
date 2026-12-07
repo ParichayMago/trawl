@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"trawl/internal/index"
 )
 
 func TestIndexThenSearch(t *testing.T) {
@@ -482,5 +484,112 @@ func TestSearchPrefixWithLimits(t *testing.T) {
 				t.Errorf("search %q: output %q lacks %s", c.args, got, w)
 			}
 		}
+	}
+}
+
+func TestSearchCatchesUpWithTheNotesFolder(t *testing.T) {
+	notes := t.TempDir()
+	write := func(name, body string) {
+		p := filepath.Join(notes, filepath.FromSlash(name))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("2026/day.md", "Morning: dentist.")
+	write("2026/old-a.md", "Morning walk by the river.")
+	write("2026/old-b.md", "Morning coffee.")
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+
+	write("2026/day.md", "Morning: dentist.\nEvening: sastrugi on the ridge.")
+	write("2026/evening.md", "More sastrugi.")
+	os.Remove(filepath.Join(notes, "2026", "old-a.md"))
+	os.Remove(filepath.Join(notes, "2026", "old-b.md"))
+
+	search := func(args ...string) (int, string) {
+		out.Reset()
+		errOut.Reset()
+		code := run(append([]string{"search", "--index", indexFile}, args...), &out, &errOut)
+		return code, out.String()
+	}
+	code, got := search("sastrugi")
+	if code != 0 || !strings.Contains(got, filepath.Join(notes, "2026", "day.md")+":2\n") || !strings.Contains(got, "evening.md") {
+		t.Fatalf("search sastrugi: exit %d, stderr %q, output %q", code, errOut.String(), got)
+	}
+	if code, got := search("morning"); code != 0 || strings.Contains(got, "old-") || !strings.Contains(got, "day.md") {
+		t.Errorf("search morning: exit %d, output %q; want day.md only", code, got)
+	}
+	if errOut.Len() > 0 {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+
+	// Once the notes are older than the last search, a search has nothing to
+	// catch up on and leaves the index file alone.
+	old := time.Now().Add(-time.Hour)
+	for _, name := range []string{"2026/day.md", "2026/evening.md"} {
+		os.Chtimes(filepath.Join(notes, filepath.FromSlash(name)), old, old)
+	}
+	search("sastrugi")
+	os.Chtimes(indexFile, old, old)
+	if code, _ := search("sastrugi"); code != 0 {
+		t.Fatalf("search sastrugi: exit %d, stderr %q", code, errOut.String())
+	}
+	if after, err := os.Stat(indexFile); err != nil || !after.ModTime().Equal(old) {
+		t.Errorf("index rewritten by a search with nothing to catch up on")
+	}
+	loaded, err := index.Load(indexFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch, err := loaded.Update(nil); err != nil || ch.Any() {
+		t.Errorf("saved index is not current: Update = %+v, %v", ch, err)
+	}
+}
+
+func TestSearchRebuildsAnIndexFromAnotherVersion(t *testing.T) {
+	notes := t.TempDir()
+	if err := os.WriteFile(filepath.Join(notes, "a.md"), []byte("sastrugi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := index.Build(notes, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx.Version--
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	if err := idx.Save(indexFile); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		var out, errOut bytes.Buffer
+		if code := run([]string{"search", "--index", indexFile, "sastrugi"}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "a.md") {
+			t.Fatalf("search: exit %d, stderr %q, output %q", code, errOut.String(), out.String())
+		}
+	}
+	if _, err := index.Load(indexFile); err != nil {
+		t.Errorf("rebuilt index not saved: %v", err)
+	}
+}
+
+func TestSearchWithoutNotesFolder(t *testing.T) {
+	notes := filepath.Join(t.TempDir(), "notes")
+	os.MkdirAll(notes, 0o755)
+	os.WriteFile(filepath.Join(notes, "a.md"), []byte("sastrugi"), 0o644)
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+	os.RemoveAll(notes)
+	out.Reset()
+	if code := run([]string{"search", "--index", indexFile, "sastrugi"}, &out, &errOut); code != 1 || out.Len() > 0 {
+		t.Fatalf("search: exit %d, output %q", code, out.String())
+	}
+	if !strings.Contains(errOut.String(), "cannot read the notes folder "+notes) {
+		t.Errorf("stderr = %q", errOut.String())
 	}
 }

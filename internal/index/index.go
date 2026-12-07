@@ -21,8 +21,9 @@ import (
 // changes, so an old index is rejected with a clear message instead of being
 // misread or silently missing words. Version 2 decodes non-UTF-8 notes;
 // version 3 records word positions for phrase search; version 4 indexes
-// titles; version 5 records tags; version 6 records dates.
-const formatVersion = 6
+// titles; version 5 records tags; version 6 records dates; version 7 records
+// each note's size and modification time for Update.
+const formatVersion = 7
 
 // BM25 parameters; these are the commonly used defaults.
 const (
@@ -44,6 +45,10 @@ type Doc struct {
 	TitleLength int      // number of tokens in the title
 	Tags        []string // from the front matter, normalized by normTag
 	Date        string   // YYYY-MM-DD, as noteDate finds it
+	// Size and Modified (in Unix nanoseconds) are the file's when it was
+	// read, so Update can tell whether it has changed since.
+	Size     int64
+	Modified int64
 }
 
 // Postings lists the documents one word occurs in, in ascending order, and
@@ -102,6 +107,9 @@ type Index struct {
 	// TitleWords and TitleLen do the same for the notes' titles.
 	TitleWords map[string]*Postings
 	TitleLen   int64
+	// Scanned is when, in Unix nanoseconds, the notes folder was last walked
+	// by Build or Update.
+	Scanned int64
 }
 
 // Result is one search hit.
@@ -168,7 +176,29 @@ func Build(root string, skipped func(Skip)) (*Index, error) {
 		Words:      make(map[string]*Postings),
 		TitleWords: make(map[string]*Postings),
 	}
-	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, err error) error {
+	scanned := time.Now()
+	err = walk(absRoot, skipped, false, func(path, rel string, info fs.FileInfo) {
+		text, err := readNote(path)
+		if err != nil {
+			skipped(Skip{Path: path, Reason: "cannot read", Files: 1, Err: err})
+			return
+		}
+		idx.add(rel, text, info)
+	})
+	if err != nil {
+		return nil, err
+	}
+	idx.Scanned = scanned.UnixNano()
+	return idx, nil
+}
+
+// walk calls note for every note file under absRoot with its path, its
+// slash-separated path relative to absRoot and its file information, and
+// reports to skipped everything else, as Build describes. If onlyErrors is
+// set, only what could not be read is reported, which saves counting the
+// files inside hidden folders.
+func walk(absRoot string, skipped func(Skip), onlyErrors bool, note func(path, rel string, info fs.FileInfo)) error {
+	return filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if path == absRoot {
 				return err
@@ -184,33 +214,35 @@ func Build(root string, skipped func(Skip)) (*Index, error) {
 			return nil
 		}
 		hidden := strings.HasPrefix(d.Name(), ".")
+		report := func(s Skip) {
+			if !onlyErrors {
+				skipped(s)
+			}
+		}
 		switch {
 		case d.IsDir() && hidden:
-			n := countFiles(path)
-			skipped(Skip{Path: path, Dir: true, Reason: fmt.Sprintf("hidden folder, %d %s inside", n, plural(n, "file", "files")), Files: n})
+			if !onlyErrors {
+				n := countFiles(path)
+				skipped(Skip{Path: path, Dir: true, Reason: fmt.Sprintf("hidden folder, %d %s inside", n, plural(n, "file", "files")), Files: n})
+			}
 			return fs.SkipDir
 		case d.IsDir():
 			return nil
 		case d.Type()&fs.ModeSymlink != 0:
-			skipped(Skip{Path: path, Reason: "symbolic link, not followed", Files: 1})
+			report(Skip{Path: path, Reason: "symbolic link, not followed", Files: 1})
 			return nil
 		case !d.Type().IsRegular():
-			skipped(Skip{Path: path, Reason: "not a regular file", Files: 1})
+			report(Skip{Path: path, Reason: "not a regular file", Files: 1})
 			return nil
 		case hidden:
-			skipped(Skip{Path: path, Reason: "hidden file", Files: 1})
+			report(Skip{Path: path, Reason: "hidden file", Files: 1})
 			return nil
 		case !IsNote(d.Name()):
 			reason := "no file extension"
 			if ext := filepath.Ext(d.Name()); ext != "" {
 				reason = "not a note type (" + ext + ")"
 			}
-			skipped(Skip{Path: path, Reason: reason, Files: 1})
-			return nil
-		}
-		text, err := readNote(path)
-		if err != nil {
-			skipped(Skip{Path: path, Reason: "cannot read", Files: 1, Err: err})
+			report(Skip{Path: path, Reason: reason, Files: 1})
 			return nil
 		}
 		info, err := d.Info()
@@ -222,13 +254,147 @@ func Build(root string, skipped func(Skip)) (*Index, error) {
 		if err != nil {
 			return err
 		}
-		idx.add(filepath.ToSlash(rel), text, info.ModTime())
+		note(path, filepath.ToSlash(rel), info)
 		return nil
 	})
-	if err != nil {
-		return nil, err
+}
+
+// Changes counts the notes Update found added, changed and removed.
+type Changes struct {
+	Added, Changed, Removed int
+}
+
+// Any reports whether Update changed the index at all.
+func (c Changes) Any() bool {
+	return c.Added+c.Changed+c.Removed > 0
+}
+
+// racyWindow is how close to the start of a scan a note may have been
+// modified for its modification time not to prove that it is unchanged:
+// a later edit within the file system's timestamp granularity (up to two
+// seconds on FAT) can leave the time and, by chance, the size as they were.
+const racyWindow = 2 * time.Second
+
+// Update brings the index in line with the notes folder, so that it holds
+// what Build would now find there. It reads again only the notes that were
+// added since the index was built or last updated, or whose size or
+// modification time has changed, and drops the notes that were deleted or
+// can no longer be read. Notes it cannot read are reported to skipped if it
+// is non-nil; nothing else is. If it fails, the index is left unchanged.
+func (idx *Index) Update(skipped func(Skip)) (Changes, error) {
+	if skipped == nil {
+		skipped = func(Skip) {}
 	}
-	return idx, nil
+	var ch Changes
+	info, err := os.Stat(idx.Root)
+	if err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return ch, fmt.Errorf("cannot read the notes folder %s: %w", idx.Root, err)
+	}
+	if !info.IsDir() {
+		return ch, fmt.Errorf("the notes folder %s is not a directory", idx.Root)
+	}
+
+	old := len(idx.Docs)
+	byPath := make(map[string]int, old)
+	for i, d := range idx.Docs {
+		byPath[d.Path] = i
+	}
+	keep := make([]bool, old)
+	scanned := time.Now()
+	racy := idx.Scanned - int64(racyWindow)
+	err = walk(idx.Root, skipped, true, func(path, rel string, info fs.FileInfo) {
+		id, known := byPath[rel]
+		if known {
+			d := idx.Docs[id]
+			modified := info.ModTime().UnixNano()
+			if d.Size == info.Size() && d.Modified == modified && modified < racy {
+				keep[id] = true
+				return
+			}
+		}
+		text, err := readNote(path)
+		if err != nil {
+			skipped(Skip{Path: path, Reason: "cannot read", Files: 1, Err: err})
+			return
+		}
+		if known {
+			ch.Changed++
+		} else {
+			ch.Added++
+		}
+		idx.add(rel, text, info)
+	})
+	if err != nil {
+		// walk fails only when it cannot read the notes folder itself,
+		// before any note has been added.
+		return Changes{}, err
+	}
+	// Notes read again were added anew, so their old entries go along with
+	// those of the notes that are gone.
+	drop := make([]bool, len(idx.Docs))
+	dropped := 0
+	for id, k := range keep {
+		if !k {
+			drop[id] = true
+			dropped++
+		}
+	}
+	ch.Removed = dropped - ch.Changed
+	idx.remove(drop, dropped)
+	idx.Scanned = scanned.UnixNano()
+	return ch, nil
+}
+
+// remove deletes the n documents marked in drop, renumbering the rest in
+// their existing order.
+func (idx *Index) remove(drop []bool, n int) {
+	if n == 0 {
+		return
+	}
+	ids := make([]int32, len(idx.Docs))
+	docs := idx.Docs[:0]
+	for i, d := range idx.Docs {
+		if drop[i] {
+			ids[i] = -1
+			idx.TotalLen -= int64(d.Length)
+			idx.TitleLen -= int64(d.TitleLength)
+			continue
+		}
+		ids[i] = int32(len(docs))
+		docs = append(docs, d)
+	}
+	clear(idx.Docs[len(docs):])
+	idx.Docs = docs
+	renumber(idx.Words, ids)
+	renumber(idx.TitleWords, ids)
+}
+
+// renumber gives each document in words the new number ids holds for it,
+// leaving out those whose new number is -1 and words left with no documents.
+func renumber(words map[string]*Postings, ids []int32) {
+	for w, ps := range words {
+		k, start, end := 0, int32(0), int32(0)
+		for i, doc := range ps.Docs {
+			next := ps.Ends[i]
+			if id := ids[doc]; id >= 0 {
+				ps.Docs[k] = id
+				ps.Counts[k] = ps.Counts[i]
+				end += int32(copy(ps.Gaps[end:], ps.Gaps[start:next]))
+				ps.Ends[k] = end
+				k++
+			}
+			start = next
+		}
+		if k == 0 {
+			delete(words, w)
+			continue
+		}
+		ps.Docs, ps.Counts, ps.Ends, ps.Gaps = ps.Docs[:k], ps.Counts[:k], ps.Ends[:k], ps.Gaps[:end]
+	}
 }
 
 // countFiles counts the regular files anywhere under dir, the way
@@ -251,11 +417,19 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-func (idx *Index) add(rel, text string, modified time.Time) {
+func (idx *Index) add(rel, text string, info fs.FileInfo) {
 	tokens := Tokenize(text)
 	title := Tokenize(titleText(rel, text))
 	id := int32(len(idx.Docs))
-	idx.Docs = append(idx.Docs, Doc{Path: rel, Length: len(tokens), TitleLength: len(title), Tags: noteTags(text), Date: noteDate(rel, text, modified)})
+	idx.Docs = append(idx.Docs, Doc{
+		Path:        rel,
+		Length:      len(tokens),
+		TitleLength: len(title),
+		Tags:        noteTags(text),
+		Date:        noteDate(rel, text, info.ModTime()),
+		Size:        info.Size(),
+		Modified:    info.ModTime().UnixNano(),
+	})
 	idx.TotalLen += int64(len(tokens))
 	idx.TitleLen += int64(len(title))
 	addPostings(idx.Words, id, tokens)
@@ -603,9 +777,20 @@ func Load(path string) (*Index, error) {
 		return nil, fmt.Errorf("reading index %s: %w", path, err)
 	}
 	if idx.Version != formatVersion {
-		return nil, fmt.Errorf("index %s was written by a different version of trawl; run trawl index again", path)
+		return nil, &VersionError{Path: path, Root: idx.Root}
 	}
 	return &idx, nil
+}
+
+// VersionError is returned by Load for an index written by a different
+// version of trawl, which has to be built again.
+type VersionError struct {
+	Path string
+	Root string // the notes folder the old index was built from, if known
+}
+
+func (e *VersionError) Error() string {
+	return fmt.Sprintf("index %s was written by a different version of trawl; run trawl index again", e.Path)
 }
 
 // Snippet finds the line of the file at path that contains the most quoted

@@ -6,9 +6,20 @@ Trawl: search my notes folder from the terminal.
 
 ## Use
 
-Build the index once (run it again whenever you want new or changed notes picked up):
+Build the index once:
 
     trawl index ~/notes
+
+After that there is no need to run it again. Each search first catches up
+with the notes folder: it reads the notes added or changed since the last
+search (going by each file's size and modification time), drops the ones
+that were deleted, and saves the result, so the rest of the notes are not
+read again. A note that can't be read is left out with a warning. If the
+notes folder itself is gone, for example because it lives on a drive that
+isn't mounted, the search stops with an error instead of reporting no notes.
+An index made by an older version of trawl is rebuilt by the next search.
+Run `trawl index` again only to index a different folder, or to see what is
+skipped with `--skipped`.
 
 Then search; the best matching notes come first:
 
@@ -101,8 +112,7 @@ As with tags, dates and no search words list every note in the span, oldest
 first. A note's date is the `date:` line in its front matter (`2019-03-12`,
 optionally followed by a time); or, if there is none, a date at the start of
 its file name, as in `2019-03-12-interview-miriam-katz-on-methane.md` or
-`20190312 interview.md`; or, failing both, the day the file was last changed
-when `trawl index` ran.
+`20190312 interview.md`; or, failing both, the day the file was last changed.
 
 To stay inside a folder, add `--in`. The folder counts from your notes
 folder and includes everything below it:

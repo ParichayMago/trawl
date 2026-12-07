@@ -20,7 +20,10 @@ const usage = `trawl: search a folder of notes from the terminal.
 Usage:
   trawl index [--index FILE] [--skipped] DIR
                                      build the index for the notes in DIR;
-                                     --skipped lists files left out and why
+                                     --skipped lists files left out and why;
+                                     needed once: each search first reads
+                                     the notes added or changed since and
+                                     drops the deleted ones
   trawl search [--index FILE] [-n N] [--title] [--tag TAG]...
                [--from DATE] [--to DATE] [--in FOLDER]...
                [+|-]WORD... [+|-]"PHRASE"...
@@ -238,6 +241,52 @@ type multiFlag []string
 func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
+// loadCurrent loads the index at indexPath and brings it up to date with the
+// notes folder, reading only the notes added or changed since it was last
+// brought up to date and dropping the deleted ones, then saves it if
+// anything changed. An index written by another version of trawl is built
+// again from scratch. It reports any problem to stderr and returns false if
+// there is no index to search.
+func loadCurrent(indexPath string, stderr io.Writer) (*index.Index, bool) {
+	onSkip := func(s index.Skip) {
+		if s.Err != nil {
+			fmt.Fprintf(stderr, "trawl: skipping %s\n", describeSkip(s))
+		}
+	}
+	idx, err := index.Load(indexPath)
+	var old *index.VersionError
+	changed := false
+	switch {
+	case errors.Is(err, index.ErrNoIndex):
+		fmt.Fprintf(stderr, "trawl: no index at %s; run \"trawl index DIR\" first\n", indexPath)
+		return nil, false
+	case errors.As(err, &old) && old.Root != "":
+		if idx, err = index.Build(old.Root, onSkip); err != nil {
+			fmt.Fprintf(stderr, "trawl: rebuilding the index: %v\n", err)
+			return nil, false
+		}
+		changed = true
+	case err != nil:
+		fmt.Fprintf(stderr, "trawl: %v\n", err)
+		return nil, false
+	default:
+		ch, err := idx.Update(onSkip)
+		if err != nil {
+			fmt.Fprintf(stderr, "trawl: %v\n", err)
+			return nil, false
+		}
+		changed = ch.Any()
+	}
+	if changed {
+		// The index in memory is current either way, so a failure here only
+		// means the next search reads the same notes again.
+		if err := idx.Save(indexPath); err != nil {
+			fmt.Fprintf(stderr, "trawl: saving the updated index: %v\n", err)
+		}
+	}
+	return idx, true
+}
+
 func runSearch(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trawl search", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -278,13 +327,8 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	idx, err := index.Load(*indexPath)
-	if errors.Is(err, index.ErrNoIndex) {
-		fmt.Fprintf(stderr, "trawl: no index at %s; run \"trawl index DIR\" first\n", *indexPath)
-		return 1
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "trawl: %v\n", err)
+	idx, ok := loadCurrent(*indexPath, stderr)
+	if !ok {
 		return 1
 	}
 
