@@ -127,8 +127,11 @@ type Index struct {
 type Result struct {
 	Path    string // absolute path to the note
 	Score   float64
-	Matched int    // how many different query words and phrases the note contains
-	Date    string // the note's date as YYYY-MM-DD, or YYYY or YYYY-MM if that is all that is known
+	Matched int // how many different query words and phrases the note contains
+	// Exact is how many of those it contains as typed, rather than only in
+	// another form, such as glaciers for glacier.
+	Exact int
+	Date  string // the note's date as YYYY-MM-DD, or YYYY or YYYY-MM if that is all that is known
 	// Modified is when the note was last changed, as of the last Build or
 	// Update.
 	Modified time.Time
@@ -545,14 +548,15 @@ func addPostings(words map[string]*Postings, id int32, tokens []string) {
 }
 
 // Search ranks notes against query using BM25 and returns at most limit
-// results, best first. Words in double quotes form a phrase, which matches
-// only where its words stand next to each other, and a word ending in "*"
-// matches every word that starts with it. Only notes containing every
-// phrase and every word marked with "+", and none of the words or phrases
-// marked with "-", are returned. A note that contains more of the different
-// query words and phrases always ranks above one that contains fewer; BM25
-// orders notes that contain the same number. A limit of zero or less returns
-// all hits.
+// results, best first. A word matches its other forms too (see stem), and
+// one ending in "*" every word that starts with it. Words in double quotes
+// form a phrase, which matches only where its words stand next to each
+// other. Only notes containing every phrase and every word marked with "+",
+// and none of the words or phrases marked with "-", are returned. A note that
+// contains more of the different query words and phrases always ranks above
+// one that contains fewer, and then one containing more of them as typed
+// above one containing fewer; BM25 orders notes alike in both. A limit of
+// zero or less returns all hits.
 func (idx *Index) Search(query string, limit int) []Result {
 	return idx.Find(query, Options{}, limit)
 }
@@ -585,8 +589,9 @@ type Options struct {
 	// Since, if not zero, limits the search to notes last changed at or after
 	// it, as ChangedSince makes it, and puts the most recently changed notes
 	// first: a note containing more of the different query words and phrases
-	// still ranks above one containing fewer, but among those containing the
-	// same number the time they were changed, not BM25, decides.
+	// still ranks above one containing fewer, and then one containing more of
+	// them as typed, but after that the time they were changed, not BM25,
+	// decides.
 	Since time.Time
 }
 
@@ -649,7 +654,8 @@ func (idx *Index) HasTag(tag string) bool {
 // search ranks the notes that allowed accepts against query using the
 // postings in words, whose documents have the lengths given by length and add
 // up to totalLen. If newest is set, the most recently changed notes come
-// first among those matching the same number of query terms; otherwise BM25
+// first among those matching the same number of query terms, and of them as
+// typed; otherwise BM25
 // orders them, or, when query looks for nothing, the notes' dates, oldest
 // first. If listAll is set and query looks for nothing, every
 // allowed note without an excluded term is returned.
@@ -667,12 +673,13 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 	required := 0
 	scores := make(map[int32]float64)
 	matched := make(map[int32]int)
+	exact := make(map[int32]int)
 	requiredMatched := make(map[int32]int)
 	excluded := make(map[int32]bool)
 	positive := 0
 	for _, t := range terms {
 		if t.excluded {
-			for doc := range occurrences(words, t.words) {
+			for doc := range occurrences(words, t.words, false) {
 				excluded[doc] = true
 			}
 			continue
@@ -681,12 +688,15 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 		if t.required {
 			required++
 		}
-		counts := occurrences(words, t.words)
+		counts := occurrences(words, t.words, false)
 		if len(counts) == 0 {
 			if t.required {
 				return nil
 			}
 			continue
+		}
+		for doc := range occurrences(words, t.words, true) {
+			exact[doc]++
 		}
 		df := float64(len(counts))
 		idf := math.Log(1 + (n-df+0.5)/(df+0.5))
@@ -719,6 +729,7 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 			Path:     idx.Path(idx.Docs[id]),
 			Score:    s,
 			Matched:  matched[id],
+			Exact:    exact[id],
 			Date:     idx.Docs[id].Date,
 			Modified: time.Unix(0, idx.Docs[id].Modified),
 		})
@@ -727,6 +738,9 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 		a, b := results[i], results[j]
 		if a.Matched != b.Matched {
 			return a.Matched > b.Matched
+		}
+		if a.Exact != b.Exact {
+			return a.Exact > b.Exact
 		}
 		switch {
 		case newest && !a.Modified.Equal(b.Modified):
@@ -745,12 +759,13 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 }
 
 // occurrences counts, for each document containing them, how many times
-// words appear in a row according to postings. A word ending in "*" stands
-// for every indexed word that starts with it.
-func occurrences(postings map[string]*Postings, words []string) map[int32]int {
+// words appear in a row according to postings. Each word also stands for its
+// other forms unless exact is set, and a word ending in "*" for every indexed
+// word that starts with it.
+func occurrences(postings map[string]*Postings, words []string, exact bool) map[int32]int {
 	lists := make([][]*Postings, len(words))
 	for i, w := range words {
-		if lists[i] = expand(postings, w); len(lists[i]) == 0 {
+		if lists[i] = expand(postings, w, exact); len(lists[i]) == 0 {
 			return nil
 		}
 	}
@@ -791,15 +806,29 @@ func occurrences(postings map[string]*Postings, words []string) map[int32]int {
 	return counts
 }
 
-// expand returns the postings of word, or of every word starting with it if
-// it ends in "*".
-func expand(postings map[string]*Postings, word string) []*Postings {
+// expand returns the postings of word and, unless exact is set, of the
+// indexed words with the same stem; or, if word ends in "*", of every word
+// starting with what comes before.
+func expand(postings map[string]*Postings, word string, exact bool) []*Postings {
 	prefix, ok := strings.CutSuffix(word, "*")
 	if !ok {
+		var out []*Postings
 		if ps := postings[word]; ps != nil {
-			return []*Postings{ps}
+			out = append(out, ps)
 		}
-		return nil
+		if exact || !hasForms(word) {
+			return out
+		}
+		// Every form of a word starts with its stem but for the last letter
+		// (study and studies with studi), except for a few exceptions.
+		s := stem(word)
+		start := s[:len(s)-1]
+		for w, ps := range postings {
+			if w != word && (strings.HasPrefix(w, start) || w[0] == s[0] && stemExceptions[w] != "") && stem(w) == s {
+				out = append(out, ps)
+			}
+		}
+		return out
 	}
 	var out []*Postings
 	for w, ps := range postings {
@@ -863,9 +892,9 @@ func Snippet(path, query string, width int) (int, string) {
 	}
 
 	type token struct {
-		line int // index into lines
-		span [2]int
-		word string
+		line       int // index into lines
+		span       [2]int
+		word, stem string
 	}
 	var (
 		lines  [][]rune
@@ -876,21 +905,34 @@ func Snippet(path, query string, width int) (int, string) {
 	for sc.Scan() {
 		line := []rune(strings.TrimSpace(sc.Text()))
 		for _, span := range tokenSpans(line) {
-			tokens = append(tokens, token{len(lines), span, fold(string(line[span[0]:span[1]]))})
+			w := fold(string(line[span[0]:span[1]]))
+			tokens = append(tokens, token{len(lines), span, w, stem(w)})
 		}
 		lines = append(lines, line)
 	}
 
-	found := make([]map[int]bool, len(lines)) // terms matched on each line
-	matches := make([][][2]int, len(lines))
+	// found maps the terms matched on each line to whether they were matched
+	// as typed.
+	found := make([]map[int]bool, len(lines))
+	type match struct {
+		span    [2]int
+		asTyped bool
+	}
+	matches := make([][]match, len(lines))
 	for ti, t := range terms {
+		stems := make([]string, len(t.words))
+		for j, w := range t.words {
+			stems[j] = stem(w)
+		}
 		for i := 0; i+len(t.words) <= len(tokens); i++ {
-			ok := true
+			ok, asTyped := true, true
 			for j, w := range t.words {
-				if !matchWord(tokens[i+j].word, w) {
+				match, exact := matchWord(tokens[i+j].word, tokens[i+j].stem, w, stems[j])
+				if !match {
 					ok = false
 					break
 				}
+				asTyped = asTyped && exact
 			}
 			if !ok {
 				continue
@@ -903,17 +945,27 @@ func Snippet(path, query string, width int) (int, string) {
 			if found[l] == nil {
 				found[l] = make(map[int]bool)
 			}
-			found[l][ti] = true
-			matches[l] = append(matches[l], span)
+			found[l][ti] = found[l][ti] || asTyped
+			matches[l] = append(matches[l], match{span, asTyped})
 		}
 	}
 
 	// Required terms decide which notes match at all, so a line holding more
-	// of them wins before the count of all terms is compared.
+	// of them wins before the count of all terms is compared, and then, as
+	// for notes, the count of terms written as typed.
 	requiredOn := func(l int) int {
 		n := 0
 		for ti := range found[l] {
 			if terms[ti].required {
+				n++
+			}
+		}
+		return n
+	}
+	exactOn := func(l int) int {
+		n := 0
+		for _, asTyped := range found[l] {
+			if asTyped {
 				n++
 			}
 		}
@@ -924,8 +976,23 @@ func Snippet(path, query string, width int) (int, string) {
 		if len(found[l]) == 0 {
 			continue
 		}
-		if best < 0 || requiredOn(l) > requiredOn(best) ||
-			requiredOn(l) == requiredOn(best) && len(found[l]) > len(found[best]) {
+		if best < 0 {
+			best = l
+			continue
+		}
+		if r, rb := requiredOn(l), requiredOn(best); r != rb {
+			if r > rb {
+				best = l
+			}
+			continue
+		}
+		if n, nb := len(found[l]), len(found[best]); n != nb {
+			if n > nb {
+				best = l
+			}
+			continue
+		}
+		if exactOn(l) > exactOn(best) {
 			best = l
 		}
 	}
@@ -933,14 +1000,22 @@ func Snippet(path, query string, width int) (int, string) {
 		return 0, ""
 	}
 
+	// The window starts at the first match written as typed, if there is one.
 	ms := matches[best]
-	sort.Slice(ms, func(i, j int) bool { return ms[i][0] < ms[j][0] })
-	start, end := ms[0][0], ms[0][1]
-	for _, m := range ms[1:] {
-		if m[1]-start > width-2 {
+	sort.Slice(ms, func(i, j int) bool { return ms[i].span[0] < ms[j].span[0] })
+	first := 0
+	for i, m := range ms {
+		if m.asTyped {
+			first = i
 			break
 		}
-		end = max(end, m[1])
+	}
+	start, end := ms[first].span[0], ms[first].span[1]
+	for _, m := range ms[first+1:] {
+		if m.span[1]-start > width-2 {
+			break
+		}
+		end = max(end, m.span[1])
 	}
 	return best + 1, excerpt(lines[best], start, end, width)
 }

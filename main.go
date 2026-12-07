@@ -30,10 +30,13 @@ Usage:
   trawl search [--index FILE] [-n N] [--title] [--tag TAG]...
                [--from DATE] [--to DATE] [--in FOLDER]...
                [--changed WHEN] [+|-]WORD... [+|-]"PHRASE"...
-                                     list the notes that best match WORDs;
-                                     every note listed contains each quoted
-                                     PHRASE word for word and each +WORD,
-                                     and none of the -WORDs or -PHRASEs;
+                                     list the notes that best match WORDs
+                                     or their other forms (glacier finds
+                                     glaciers), those with WORDs as typed
+                                     first; every note listed contains each
+                                     quoted PHRASE, its words in a row, and
+                                     each +WORD, and none of the -WORDs or
+                                     -PHRASEs;
                                      --title looks only at note titles;
                                      --tag looks only at notes tagged TAG;
                                      --from and --to only at notes dated

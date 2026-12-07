@@ -52,7 +52,7 @@ func TestSearchPrefix(t *testing.T) {
 	}{
 		{"glaci*", Options{}, []string{"glacier.md", "glaciers.md", "glaciology.md"}},
 		{"GLACI*", Options{}, []string{"glacier.md", "glaciers.md", "glaciology.md"}},
-		{"glacier", Options{}, []string{"glacier.md"}},
+		{"glacier", Options{}, []string{"glacier.md", "glaciers.md"}},
 		{"glaci* -perma*", Options{}, []string{"glacier.md", "glaciology.md"}},
 		{"+glaci* +perma*", Options{}, []string{"glaciers.md"}},
 		{`"ice cor*"`, Options{}, []string{"glaciology.md", "glaze.md"}},
@@ -73,8 +73,9 @@ func TestSearchPrefix(t *testing.T) {
 	// A prefix is one term: matching it through several words counts once
 	// toward Matched, and its score adds up every matching word.
 	r := idx.Search("glaci* glacier", 0)
-	if filepath.Base(r[0].Path) != "glacier.md" || r[0].Matched != 2 || r[1].Matched != 1 {
-		t.Errorf("glaci* glacier = %+v, want glacier.md first with 2 terms, others 1", r)
+	if len(r) != 3 || filepath.Base(r[0].Path) != "glacier.md" || r[0].Matched != 2 || r[0].Exact != 2 ||
+		filepath.Base(r[1].Path) != "glaciers.md" || r[1].Matched != 2 || r[1].Exact != 1 || r[2].Matched != 1 {
+		t.Errorf("glaci* glacier = %+v, want glacier.md with 2 terms as typed, glaciers.md with 2 terms, one as typed, then glaciology.md with 1", r)
 	}
 }
 

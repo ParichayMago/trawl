@@ -46,8 +46,16 @@ finds Straße, `soren` finds Søren, `coeur` finds cœur. This holds however
 the accent was written, including text pasted from a PDF, where an ö often
 arrives as an o followed by a separate accent mark, and ligatures such as ﬁ.
 
+A word also finds its other English forms: `glacier` finds glaciers, `bee`
+finds bees, `drill` finds drilled and drilling, and `studies` finds study.
+Notes with the word spelled as you typed it come first, so `glacier` lists
+the notes saying glacier ahead of those that only say glaciers, and `glaciers`
+the other way round. This covers plurals and the -s, -ed and -ing endings,
+not irregular forms such as mice for mouse, and not endings that change what
+a word means, so `experiment` doesn't find experience.
+
 To find words standing together, put them in quotes. Only notes containing
-the exact phrase are listed:
+the phrase are listed:
 
     trawl search "ice core"
     trawl search "ice core" greenland
@@ -57,6 +65,8 @@ greenland come first. Punctuation and line breaks between the words don't
 matter, so `"ice core"` also finds "ice-core", or "ice" ending one line and
 "core" starting the next. For the same reason a search for `e-mail` finds
 "e-mail" and "e mail" but not notes that merely contain "e" and "mail".
+As with single words, `"drilled ice core"` also finds "drilling ice cores",
+after the notes with the phrase as typed.
 
 To match every word that starts a certain way, end it with `*`:
 
@@ -187,15 +197,16 @@ month or day such as `2026-12-01` means since the start of it. With no
 search words every such note is listed, with its title line. Search words
 narrow the list down and show the best matching line instead; a note with
 more of your different words and phrases still comes before one with fewer,
-but among notes with the same number the most recently changed comes first.
+and then one with more of them spelled as typed, but after that the most
+recently changed comes first.
 `--changed` combines with `--tag`, `--from`, `--to` and `--in`.
 
 Each hit shows its score (with `--changed`, when it was changed), the full
 path to the note with a line number
 (`path:412`, which most editors and terminals can jump to), and that line.
 The line shown is the one containing the most of your quoted phrases, then the
-most of your different search words and phrases; if several tie, the earliest
-wins.
+most of your different search words and phrases, then the most of them spelled
+as typed; if several tie, the earliest wins.
 
 Trawl indexes `.md`, `.markdown`, `.txt` and `.text` files in every subfolder,
 skipping hidden files and folders such as `.git` or `.obsidian`. Symbolic
@@ -212,9 +223,10 @@ Notes can be UTF-8 or Latin-1 (including the Windows-1252 variant that older
 Windows editors saved); any note that isn't valid UTF-8 is read as
 Windows-1252.
 
-Matching is case-insensitive on whole words. Notes containing more of your
-different search words and phrases always come first; notes with the same
-number are ranked with BM25.
+Matching is on whole words, ignoring case and accents and taking in their
+other forms. Notes containing more of your different search words and phrases
+always come first, then notes containing more of them spelled as typed; notes
+alike in both are ranked with BM25.
 
 ## Where the index lives
 

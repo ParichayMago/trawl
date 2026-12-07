@@ -104,11 +104,22 @@ func queryTokens(text []rune) []string {
 	return words
 }
 
-// matchWord reports whether the token tok matches the query word w, which
-// matches every token starting with it when it ends in "*".
-func matchWord(tok, w string) bool {
+// matchWord reports whether the token tok, whose stem is tokStem, matches the
+// query word w, whose stem is wStem, and whether it does as typed. A token
+// matches as typed if it is w or, when w ends in "*", if it starts with what
+// comes before; it also matches if it is another form of w.
+func matchWord(tok, tokStem, w, wStem string) (match, asTyped bool) {
 	if prefix, ok := strings.CutSuffix(w, "*"); ok {
-		return strings.HasPrefix(tok, prefix)
+		return strings.HasPrefix(tok, prefix), true
 	}
-	return tok == w
+	if tok == w {
+		return true, true
+	}
+	return hasForms(w) && tokStem == wStem, false
+}
+
+// hasForms reports whether search looks for the other forms of the query
+// word w as well, which it does for English words.
+func hasForms(w string) bool {
+	return len(w) >= 2 && isAZ(w)
 }
