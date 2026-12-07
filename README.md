@@ -46,6 +46,11 @@ finds Straße, `soren` finds Søren, `coeur` finds cœur. This holds however
 the accent was written, including text pasted from a PDF, where an ö often
 arrives as an o followed by a separate accent mark, and ligatures such as ﬁ.
 
+Raised and lowered digits count as ordinary ones, so `CO2` finds CO₂ and
+`CO₂` finds CO2; likewise `H2O` and H₂O, `δ18O` and δ¹⁸O. As papers mark
+footnotes with raised digits, a word that ends in them is also found without
+them: `retreat` finds "retreat¹", and `Ca2` and `Ca` both find Ca²⁺.
+
 The German umlauts also match their spelled-out form, in both directions:
 `Mueller` finds Müller, `Schroedinger` finds Schrödinger, and `Köhler`
 finds Koehler. Once a note has the umlaut, all three spellings find the

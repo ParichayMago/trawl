@@ -27,8 +27,8 @@ import (
 // within the year folder's year; version 10 indexes several folders; version
 // 11 puts a header with the folders and a checksum before the index; version
 // 12 folds accents and keeps combining marks inside words; version 13 keeps
-// umlauts.
-const formatVersion = 13
+// umlauts; version 14 reads raised and lowered digits as digits.
+const formatVersion = 14
 
 // BM25 parameters; these are the commonly used defaults.
 const (
@@ -145,17 +145,51 @@ func IsNote(name string) bool {
 
 // Tokenize splits text into words, runs of letters and digits along with the
 // accents and other marks written on them, and folds each one (see fold).
+// Raised and lowered digits, as in CO₂ and δ¹⁸O, count as digits.
 func Tokenize(text string) []string {
-	rs := []rune(text)
-	var tokens []string
-	for _, span := range tokenSpans(rs) {
-		tokens = append(tokens, fold(string(rs[span[0]:span[1]])))
-	}
+	tokens, _ := tokenize(text)
 	return tokens
 }
 
+// tokenize is Tokenize, also returning for each token the word it is
+// indexed as besides, or "": for a word ending in raised digits, which may
+// be a footnote mark as in "retreat¹", the word without them.
+func tokenize(text string) (tokens, also []string) {
+	rs := []rune(text)
+	for _, span := range tokenSpans(rs) {
+		word := rs[span[0]:span[1]]
+		tokens = append(tokens, fold(string(word)))
+		also = append(also, withoutFootnote(word))
+	}
+	return tokens, also
+}
+
+// withoutFootnote returns the folded word without the raised digits it ends
+// in, or "" if it doesn't end in any or is nothing but them.
+func withoutFootnote(word []rune) string {
+	end := len(word)
+	for end > 0 && isSuperscriptDigit(word[end-1]) {
+		end--
+	}
+	if end == len(word) || end == 0 {
+		return ""
+	}
+	return fold(string(word[:end]))
+}
+
 func isSeparator(r rune) bool {
-	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) && !isSuperscriptDigit(r) && !isSubscriptDigit(r)
+}
+
+// isSuperscriptDigit reports whether r is one of ⁰¹²³⁴⁵⁶⁷⁸⁹, which fold
+// turns into ordinary digits.
+func isSuperscriptDigit(r rune) bool {
+	return r == '¹' || r == '²' || r == '³' || r == '⁰' || r >= '⁴' && r <= '⁹'
+}
+
+// isSubscriptDigit reports whether r is one of ₀₁₂₃₄₅₆₇₈₉.
+func isSubscriptDigit(r rune) bool {
+	return r >= '₀' && r <= '₉'
 }
 
 // Skip describes something under the notes folder that Build left out.
@@ -506,8 +540,8 @@ func plural(n int, one, many string) string {
 }
 
 func (idx *Index) add(root int, rel, text string, info fs.FileInfo) {
-	tokens := Tokenize(text)
-	title := Tokenize(titleText(rel, text))
+	tokens, also := tokenize(text)
+	title, titleAlso := tokenize(titleText(rel, text))
 	id := int32(len(idx.Docs))
 	idx.Docs = append(idx.Docs, Doc{
 		Root:        root,
@@ -521,15 +555,20 @@ func (idx *Index) add(root int, rel, text string, info fs.FileInfo) {
 	})
 	idx.TotalLen += int64(len(tokens))
 	idx.TitleLen += int64(len(title))
-	addPostings(idx.Words, id, tokens)
-	addPostings(idx.TitleWords, id, title)
+	addPostings(idx.Words, id, tokens, also)
+	addPostings(idx.TitleWords, id, title, titleAlso)
 }
 
-// addPostings records where each of the tokens of document id occurs.
-func addPostings(words map[string]*Postings, id int32, tokens []string) {
+// addPostings records where each of the tokens of document id occurs, and
+// where each word in also, if it is not nil, occurs as well: also[i], unless
+// it is "", is indexed at the position of tokens[i] too.
+func addPostings(words map[string]*Postings, id int32, tokens, also []string) {
 	positions := make(map[string][]int)
 	for i, t := range tokens {
 		positions[t] = append(positions[t], i)
+		if also != nil && also[i] != "" {
+			positions[also[i]] = append(positions[also[i]], i)
+		}
 	}
 	for t, pos := range positions {
 		ps := words[t]
@@ -772,9 +811,19 @@ func occurrences(postings map[string]*Postings, words []string, exact bool) map[
 	}
 	counts := make(map[int32]int)
 	if len(words) == 1 {
+		// A word ending in raised digits is indexed twice at the same spot
+		// (see tokenize), and a prefix may match both, so a note in several
+		// of the lists counts each spot once.
+		in := make(map[int32]int)
 		for _, ps := range lists[0] {
 			for i, doc := range ps.Docs {
 				counts[doc] += int(ps.Counts[i])
+				in[doc]++
+			}
+		}
+		for doc, n := range in {
+			if n > 1 {
+				counts[doc] = len(positionsIn(lists[0], doc))
 			}
 		}
 		return counts
@@ -865,7 +914,7 @@ func expand(postings map[string]*Postings, word string, exact bool) []*Postings 
 }
 
 // positionsIn returns the ascending token offsets in doc of all the words
-// whose postings are in lists.
+// whose postings are in lists, each offset once.
 func positionsIn(lists []*Postings, doc int32) []int32 {
 	var out []int32
 	for _, ps := range lists {
@@ -874,7 +923,8 @@ func positionsIn(lists []*Postings, doc int32) []int32 {
 		}
 	}
 	if len(lists) > 1 {
-		sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+		slices.Sort(out)
+		out = slices.Compact(out)
 	}
 	return out
 }
@@ -935,6 +985,9 @@ func snippet(path, query string, width int, has func(string) bool) (int, string)
 		line       int // index into lines
 		span       [2]int
 		word, stem string
+		// also and alsoStem are the other word the token is indexed as,
+		// and its stem, or "".
+		also, alsoStem string
 	}
 	var (
 		lines  [][]rune
@@ -946,7 +999,8 @@ func snippet(path, query string, width int, has func(string) bool) (int, string)
 		line := []rune(strings.TrimSpace(sc.Text()))
 		for _, span := range tokenSpans(line) {
 			w := fold(string(line[span[0]:span[1]]))
-			tokens = append(tokens, token{len(lines), span, w, stem(w)})
+			also := withoutFootnote(line[span[0]:span[1]])
+			tokens = append(tokens, token{len(lines), span, w, stem(w), also, stem(also)})
 		}
 		lines = append(lines, line)
 	}
@@ -967,7 +1021,11 @@ func snippet(path, query string, width int, has func(string) bool) (int, string)
 		for i := 0; i+len(t.words) <= len(tokens); i++ {
 			ok, asTyped := true, true
 			for j := range t.words {
-				match, exact := qs[j].match(tokens[i+j].word, tokens[i+j].stem)
+				tok := tokens[i+j]
+				match, exact := qs[j].match(tok.word, tok.stem)
+				if !match && tok.also != "" {
+					match, exact = qs[j].match(tok.also, tok.alsoStem)
+				}
 				if !match {
 					ok = false
 					break
