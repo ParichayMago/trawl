@@ -287,7 +287,8 @@ func addPostings(words map[string]*Postings, id int32, tokens []string) {
 
 // Search ranks notes against query using BM25 and returns at most limit
 // results, best first. Words in double quotes form a phrase, which matches
-// only where its words stand next to each other. Only notes containing every
+// only where its words stand next to each other, and a word ending in "*"
+// matches every word that starts with it. Only notes containing every
 // phrase and every word marked with "+", and none of the words or phrases
 // marked with "-", are returned. A note that contains more of the different
 // query words and phrases always ranks above one that contains fewer; BM25
@@ -465,46 +466,84 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 }
 
 // occurrences counts, for each document containing them, how many times
-// words appear in a row according to postings.
+// words appear in a row according to postings. A word ending in "*" stands
+// for every indexed word that starts with it.
 func occurrences(postings map[string]*Postings, words []string) map[int32]int {
-	lists := make([]*Postings, len(words))
+	lists := make([][]*Postings, len(words))
 	for i, w := range words {
-		lists[i] = postings[w]
-		if lists[i] == nil {
+		if lists[i] = expand(postings, w); len(lists[i]) == 0 {
 			return nil
 		}
 	}
-	first := lists[0]
 	counts := make(map[int32]int)
 	if len(words) == 1 {
-		for i, doc := range first.Docs {
-			counts[doc] = int(first.Counts[i])
+		for _, ps := range lists[0] {
+			for i, doc := range ps.Docs {
+				counts[doc] += int(ps.Counts[i])
+			}
 		}
 		return counts
 	}
-	at := make([]int, len(words)-1)
-docs:
-	for i, doc := range first.Docs {
-		for j, ps := range lists[1:] {
-			if at[j] = ps.find(doc); at[j] < 0 {
-				continue docs
+	seen := make(map[int32]bool)
+	for _, ps := range lists[0] {
+	docs:
+		for _, doc := range ps.Docs {
+			if seen[doc] {
+				continue
 			}
-		}
-		next := make([][]int32, len(at))
-		for j, ps := range lists[1:] {
-			next[j] = ps.positions(at[j])
-		}
-		c := 0
-		for _, p := range first.positions(i) {
-			if followedBy(p, next) {
-				c++
+			seen[doc] = true
+			next := make([][]int32, len(words)-1)
+			for j, l := range lists[1:] {
+				if next[j] = positionsIn(l, doc); len(next[j]) == 0 {
+					continue docs
+				}
 			}
-		}
-		if c > 0 {
-			counts[doc] = c
+			c := 0
+			for _, p := range positionsIn(lists[0], doc) {
+				if followedBy(p, next) {
+					c++
+				}
+			}
+			if c > 0 {
+				counts[doc] = c
+			}
 		}
 	}
 	return counts
+}
+
+// expand returns the postings of word, or of every word starting with it if
+// it ends in "*".
+func expand(postings map[string]*Postings, word string) []*Postings {
+	prefix, ok := strings.CutSuffix(word, "*")
+	if !ok {
+		if ps := postings[word]; ps != nil {
+			return []*Postings{ps}
+		}
+		return nil
+	}
+	var out []*Postings
+	for w, ps := range postings {
+		if strings.HasPrefix(w, prefix) {
+			out = append(out, ps)
+		}
+	}
+	return out
+}
+
+// positionsIn returns the ascending token offsets in doc of all the words
+// whose postings are in lists.
+func positionsIn(lists []*Postings, doc int32) []int32 {
+	var out []int32
+	for _, ps := range lists {
+		if i := ps.find(doc); i >= 0 {
+			out = append(out, ps.positions(i)...)
+		}
+	}
+	if len(lists) > 1 {
+		sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	}
+	return out
 }
 
 // followedBy reports whether each of the ascending position lists in next
@@ -618,7 +657,7 @@ func Snippet(path, query string, width int) (int, string) {
 		for i := 0; i+len(t.words) <= len(tokens); i++ {
 			ok := true
 			for j, w := range t.words {
-				if tokens[i+j].word != w {
+				if !matchWord(tokens[i+j].word, w) {
 					ok = false
 					break
 				}

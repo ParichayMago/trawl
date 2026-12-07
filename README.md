@@ -27,6 +27,19 @@ matter, so `"ice core"` also finds "ice-core", or "ice" ending one line and
 "core" starting the next. For the same reason a search for `e-mail` finds
 "e-mail" and "e mail" but not notes that merely contain "e" and "mail".
 
+To match every word that starts a certain way, end it with `*`:
+
+    trawl search 'glaci*'
+    trawl search 'glaci*' --tag interview --from 2019 --in 2019/interviews
+
+`glaci*` finds glacier, glaciers, glaciology and so on, but not englacial.
+It counts as one search word however many words it matches, and works
+everywhere a word does: with `+` and `-`, in phrases (`"ice cor*"` finds "ice
+core" and "ice coring"), with `--title`, and with the tag, date and folder
+limits. Keep the quotes: without them zsh stops with "no matches found", and
+bash replaces `glaci*` with the names of any files in the current folder that
+start with glaci.
+
 To insist on a word, put `+` in front of it; to leave out every note that
 mentions a word, put `-` in front of it. This lists only notes with both
 permafrost and roads, minus any that mention methane:

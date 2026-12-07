@@ -20,8 +20,9 @@ type term struct {
 // contain; a quote left open runs to the end of the query. A word or quoted
 // phrase written right after "+" must be in every result, and one right after
 // "-" must be in none; a signed word that tokenizes into several, such as
-// -e-mail, counts as a phrase. Everything else is loose words, of which a
-// result needs only one.
+// -e-mail, counts as a phrase. A word ending in "*" matches every word that
+// starts with it, and is kept with the "*" on. Everything else is loose words,
+// of which a result needs only one.
 func parseQuery(q string) []term {
 	var terms []term
 	at := make(map[string]int)
@@ -57,7 +58,7 @@ func parseQuery(q string) []term {
 			for end < len(rs) && rs[end] != '"' {
 				end++
 			}
-			add(Tokenize(string(rs[i+1:end])), sign != '-', sign == '-')
+			add(queryTokens(rs[i+1:end]), sign != '-', sign == '-')
 			i = end + 1
 			continue
 		}
@@ -65,7 +66,7 @@ func parseQuery(q string) []term {
 		for end < len(rs) && rs[end] != '"' && !unicode.IsSpace(rs[end]) {
 			end++
 		}
-		words := Tokenize(string(rs[i:end]))
+		words := queryTokens(rs[i:end])
 		if sign != 0 {
 			add(words, sign == '+', sign == '-')
 		} else {
@@ -87,4 +88,27 @@ func Searchable(query string) bool {
 		}
 	}
 	return false
+}
+
+// queryTokens splits text the way Tokenize does, except that a token written
+// with "*" right after it keeps a trailing "*" to mark it as a prefix.
+func queryTokens(text []rune) []string {
+	var words []string
+	for _, span := range tokenSpans(text) {
+		w := strings.ToLower(string(text[span[0]:span[1]]))
+		if span[1] < len(text) && text[span[1]] == '*' {
+			w += "*"
+		}
+		words = append(words, w)
+	}
+	return words
+}
+
+// matchWord reports whether the token tok matches the query word w, which
+// matches every token starting with it when it ends in "*".
+func matchWord(tok, w string) bool {
+	if prefix, ok := strings.CutSuffix(w, "*"); ok {
+		return strings.HasPrefix(tok, prefix)
+	}
+	return tok == w
 }

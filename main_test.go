@@ -438,3 +438,49 @@ func TestSearchInFolder(t *testing.T) {
 		t.Errorf("--in outside the notes: exit %d, stderr %q", code, stderr)
 	}
 }
+
+func TestSearchPrefixWithLimits(t *testing.T) {
+	notes := t.TempDir()
+	for name, body := range map[string]string{
+		"2019/interviews/2019-03-12-katz.md": "---\ntags: [interview]\n---\nGlaciers and permafrost.",
+		"2019/2019-05-01-glacier.md":         "---\ntags: [field]\n---\nThe glacier.",
+		"2021/interviews/2021-02-02-lee.md":  "---\ntags: [interview]\n---\nGlaciology, ice coring.",
+		"2022/2022-01-01-other.md":           "---\ntags: [interview]\n---\nNothing.",
+	} {
+		p := filepath.Join(notes, filepath.FromSlash(name))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+	for _, c := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"glaci*"}, []string{"katz", "glacier", "lee"}},
+		{[]string{"glaci*", "--tag", "interview"}, []string{"katz", "lee"}},
+		{[]string{"glaci*", "--from", "2020", "--to", "2021"}, []string{"lee"}},
+		{[]string{"glaci*", "--in", "*/interviews", "-n", "5"}, []string{"katz", "lee"}},
+		{[]string{"ice cor*"}, []string{"lee"}},
+		{[]string{"--tag", "interview", "-glaci*"}, []string{"other"}},
+	} {
+		out.Reset()
+		errOut.Reset()
+		code := run(append([]string{"search", "--index", indexFile}, c.args...), &out, &errOut)
+		got := out.String()
+		if code != 0 || strings.Count(got, ".md") != len(c.want) {
+			t.Errorf("search %q: exit %d, stderr %q, output %q; want %v", c.args, code, errOut.String(), got, c.want)
+			continue
+		}
+		for _, w := range c.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("search %q: output %q lacks %s", c.args, got, w)
+			}
+		}
+	}
+}
