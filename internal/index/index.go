@@ -3,7 +3,6 @@ package index
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/gob"
 	"errors"
 	"fmt"
@@ -16,9 +15,10 @@ import (
 	"unicode"
 )
 
-// formatVersion changes whenever the on-disk layout changes, so an old index
-// is rejected with a clear message instead of being misread.
-const formatVersion = 1
+// formatVersion changes whenever the on-disk layout or the way notes are read
+// changes, so an old index is rejected with a clear message instead of being
+// misread or silently missing words. Version 2 decodes non-UTF-8 notes.
+const formatVersion = 2
 
 // BM25 parameters; these are the commonly used defaults.
 const (
@@ -156,7 +156,7 @@ func Build(root string, skipped func(Skip)) (*Index, error) {
 			skipped(Skip{Path: path, Reason: reason, Files: 1})
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		text, err := readNote(path)
 		if err != nil {
 			skipped(Skip{Path: path, Reason: "cannot read", Files: 1, Err: err})
 			return nil
@@ -165,7 +165,7 @@ func Build(root string, skipped func(Skip)) (*Index, error) {
 		if err != nil {
 			return err
 		}
-		idx.add(filepath.ToSlash(rel), string(data))
+		idx.add(filepath.ToSlash(rel), text)
 		return nil
 	})
 	if err != nil {
@@ -324,7 +324,7 @@ func Load(path string) (*Index, error) {
 // many later matches as fit, with "…" marking each side that was cut. It
 // returns 0 and "" if the file cannot be read or no line matches.
 func Snippet(path, query string, width int) (int, string) {
-	data, err := os.ReadFile(path)
+	text, err := readNote(path)
 	if err != nil {
 		return 0, ""
 	}
@@ -342,8 +342,8 @@ func Snippet(path, query string, width int) (int, string) {
 		bestText    []rune
 		bestMatches [][2]int
 	)
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 64*1024), len(data)+1)
+	sc := bufio.NewScanner(strings.NewReader(text))
+	sc.Buffer(make([]byte, 0, 64*1024), len(text)+1)
 	for n := 1; sc.Scan(); n++ {
 		line := []rune(strings.TrimSpace(sc.Text()))
 		found := make(map[string]bool)

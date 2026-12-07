@@ -31,6 +31,10 @@ The notes indexed plus the files skipped add up to what
 `find ~/notes -type f` counts, except that symbolic links are listed too and
 files inside unreadable folders can't be counted.
 
+Notes can be UTF-8 or Latin-1 (including the Windows-1252 variant that older
+Windows editors saved); any note that isn't valid UTF-8 is read as
+Windows-1252.
+
 Matching is case-insensitive on whole words. Notes containing more of your
 different search words always come first; notes with the same number are
 ranked with BM25.
