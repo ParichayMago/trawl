@@ -24,6 +24,12 @@ type term struct {
 // starts with it, and is kept with the "*" on. Everything else is loose words,
 // of which a result needs only one.
 func parseQuery(q string) []term {
+	return parseQueryWith(q, fold)
+}
+
+// parseQueryWith is parseQuery, turning each word into the key it is looked
+// up by with key, such as fold or literalKey.
+func parseQueryWith(q string, key func(string) string) []term {
 	var terms []term
 	at := make(map[string]int)
 	add := func(words []string, required, excluded bool) {
@@ -58,7 +64,7 @@ func parseQuery(q string) []term {
 			for end < len(rs) && rs[end] != '"' {
 				end++
 			}
-			add(queryTokens(rs[i+1:end]), sign != '-', sign == '-')
+			add(queryTokens(rs[i+1:end], key), sign != '-', sign == '-')
 			i = end + 1
 			continue
 		}
@@ -66,7 +72,7 @@ func parseQuery(q string) []term {
 		for end < len(rs) && rs[end] != '"' && !unicode.IsSpace(rs[end]) {
 			end++
 		}
-		words := queryTokens(rs[i:end])
+		words := queryTokens(rs[i:end], key)
 		if sign != 0 {
 			add(words, sign == '+', sign == '-')
 		} else {
@@ -90,12 +96,13 @@ func Searchable(query string) bool {
 	return false
 }
 
-// queryTokens splits text the way Tokenize does, except that a token written
-// with "*" right after it keeps a trailing "*" to mark it as a prefix.
-func queryTokens(text []rune) []string {
+// queryTokens splits text the way Tokenize does, turning each token into a
+// key with key, except that a token written with "*" right after it keeps a
+// trailing "*" to mark it as a prefix.
+func queryTokens(text []rune, key func(string) string) []string {
 	var words []string
 	for _, span := range tokenSpans(text) {
-		w := fold(string(text[span[0]:span[1]]))
+		w := key(string(text[span[0]:span[1]]))
 		if span[1] < len(text) && text[span[1]] == '*' {
 			w += "*"
 		}
@@ -113,10 +120,14 @@ type queryWord struct {
 }
 
 // newQueryWord prepares w, using has, if it isn't nil, to tell which words
-// are indexed.
-func newQueryWord(w string, has func(string) bool) queryWord {
+// are indexed. If literal is set, w matches only itself.
+func newQueryWord(w string, has func(string) bool, literal bool) queryWord {
 	var q queryWord
 	w, q.prefix = strings.CutSuffix(w, "*")
+	if literal {
+		q.keys = []string{w}
+		return q
+	}
 	q.keys = spellings(w)
 	if !q.prefix && has != nil {
 		q.keys = withUmlautsFound(q.keys, has)

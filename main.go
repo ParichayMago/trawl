@@ -27,7 +27,7 @@ Usage:
                                      needed once: each search first reads
                                      the notes added or changed since and
                                      drops the deleted ones
-  trawl search [--index FILE] [-n N] [--title] [--tag TAG]...
+  trawl search [--index FILE] [-n N] [--title] [--exact] [--tag TAG]...
                [--from DATE] [--to DATE] [--in FOLDER]...
                [--changed WHEN] [+|-]WORD... [+|-]"PHRASE"...
                                      list the notes that best match WORDs
@@ -40,6 +40,10 @@ Usage:
                                      in a row, and each +WORD, and none of
                                      the -WORDs or -PHRASEs;
                                      --title looks only at note titles;
+                                     --exact matches WORDs only as typed,
+                                     ignoring case alone: no other accents
+                                     or umlaut spellings, no other forms,
+                                     no corrections;
                                      --tag looks only at notes tagged TAG;
                                      --from and --to only at notes dated
                                      within that span (DATE is a year, month
@@ -264,7 +268,7 @@ func searchQuery(args []string) string {
 	return strings.Join(parts, " ")
 }
 
-const searchUsage = `usage: trawl search [--index FILE] [-n N] [--title] [--tag TAG]... [--from DATE] [--to DATE] [--in FOLDER]... [--changed WHEN] [+|-]WORD... [+|-]"PHRASE"...`
+const searchUsage = `usage: trawl search [--index FILE] [-n N] [--title] [--exact] [--tag TAG]... [--from DATE] [--to DATE] [--in FOLDER]... [--changed WHEN] [+|-]WORD... [+|-]"PHRASE"...`
 
 // multiFlag collects the values of a flag that may be given more than once.
 type multiFlag []string
@@ -346,6 +350,7 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 	from := fs.String("from", "", "look only at notes dated on or after `DATE` (2019, 2019-03 or 2019-03-12)")
 	to := fs.String("to", "", "look only at notes dated on or before `DATE` (2021 means to the end of 2021)")
 	fs.Var(&folders, "in", "look only at notes under `FOLDER`, relative to each indexed folder; * matches any one folder and ** any number (repeat for several)")
+	exact := fs.Bool("exact", false, "match words only as typed, ignoring case alone: no other accents, umlaut spellings, word forms or corrections")
 	changed := fs.String("changed", "", "look only at notes changed since `WHEN`: today, 3d or 2w (counting today), or a date such as 2026-12-01; newest first")
 	words, err := parseInterspersed(fs, args, unknownFlag(fs))
 	if err != nil {
@@ -418,15 +423,18 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 		patterns = append(patterns, p)
 	}
 
-	query, fixes := idx.Correct(query, *titles)
-	for _, f := range fixes {
-		fmt.Fprintf(stderr, "No note has %q; showing %q instead.\n", f.From, f.To)
+	if !*exact {
+		var fixes []index.Correction
+		query, fixes = idx.Correct(query, *titles)
+		for _, f := range fixes {
+			fmt.Fprintf(stderr, "No note has %q; showing %q instead.\n", f.From, f.To)
+		}
 	}
-	show := func(path string) (int, string) { return idx.Snippet(path, query, 100) }
+	show := func(path string) (int, string) { return idx.Snippet(path, query, 100, *exact) }
 	if *titles || listing {
 		show = index.Title
 	}
-	results := idx.Find(query, index.Options{Titles: *titles, Tags: tags, From: first, To: last, Folders: patterns, Since: since}, *limit)
+	results := idx.Find(query, index.Options{Titles: *titles, Tags: tags, From: first, To: last, Folders: patterns, Since: since, Literal: *exact}, *limit)
 	if len(results) == 0 {
 		fmt.Fprintln(stderr, "No matching notes.")
 		return 1

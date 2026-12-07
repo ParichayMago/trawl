@@ -989,3 +989,43 @@ func TestSearchCorrectsWordsInNoNote(t *testing.T) {
 		t.Errorf("search for a word with nothing close = exit %d, %q", code, errOut.String())
 	}
 }
+
+func TestSearchExact(t *testing.T) {
+	notes := t.TempDir()
+	for name, body := range map[string]string{
+		"spelled.md": "Mail from Mueller.",
+		"umlaut.md":  "Mail from Müller.",
+		"forms.md":   "Two glaciers.",
+	} {
+		if err := os.WriteFile(filepath.Join(notes, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+	search := func(args ...string) (int, string, string) {
+		out.Reset()
+		errOut.Reset()
+		code := run(append([]string{"search", "--index", indexFile}, args...), &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
+
+	if code, got, _ := search("Mueller"); code != 0 || !strings.Contains(got, "umlaut.md") || !strings.Contains(got, "spelled.md") {
+		t.Errorf("Mueller = %d, %q; want both notes", code, got)
+	}
+	if code, got, _ := search("--exact", "Mueller"); code != 0 || strings.Contains(got, "umlaut.md") || !strings.Contains(got, "spelled.md:1\n        Mail from Mueller.\n") {
+		t.Errorf("--exact Mueller = %d, %q; want only spelled.md", code, got)
+	}
+	if code, got, _ := search("glacier", "--exact"); code != 1 || got != "" {
+		t.Errorf("--exact glacier = %d, %q; want nothing, though glaciers is there", code, got)
+	}
+	if code, got, said := search("--exact", "Muellr"); code != 1 || got != "" || said != "No matching notes.\n" {
+		t.Errorf("--exact Muellr = %d, %q, %q; want no correction and no notes", code, got, said)
+	}
+	if code, _, said := search("Muellr"); code != 0 || !strings.Contains(said, `showing "mueller"`) {
+		t.Errorf("Muellr = %d, %q; want a correction", code, said)
+	}
+}

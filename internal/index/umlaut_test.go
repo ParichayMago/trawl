@@ -174,7 +174,7 @@ func TestSpelledOutUmlautFindsTheBareVowel(t *testing.T) {
 	}
 
 	p := filepath.Join(root, "plain.md")
-	if n, _ := idx.Snippet(p, "Zuerich", 0); n != 1 {
+	if n, _ := idx.Snippet(p, "Zuerich", 0, false); n != 1 {
 		t.Errorf("idx.Snippet(Zuerich) = line %d, want 1", n)
 	}
 	if n, _ := Snippet(p, "Zuerich", 0); n != 0 {

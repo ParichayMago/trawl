@@ -86,6 +86,23 @@ or `-`. Words of one or two letters, words with digits and words ending in
 as typed. With `--title`, a word that is in some note's text, though not in a
 title, is left as it is.
 
+To get exactly what you typed, add `--exact`. It switches all of the above
+off for that search: accents and umlaut spellings, other forms of a word,
+raised and lowered digits, and corrections. Only case is still ignored:
+
+    trawl search --exact Mueller
+    trawl search --exact glacier --title
+
+The first lists only the notes that spell the name Mueller, not Müller or
+Muller; the second only titles with glacier, not glaciers. A word that is in
+no note gives "No matching notes." instead of a correction, so `--exact`
+also checks that a word really is nowhere. Phrases, `*`, `+` and `-` work as
+usual, and so do the other options. A footnote mark after a word, as in
+"retreat¹", still doesn't stop `retreat` from finding it. Since the index
+keeps words with their accents and forms folded together, an exact search
+reads the notes that hold the word in any spelling again to check how they
+spell it, so it can take a little longer for very common words.
+
 To find words standing together, put them in quotes. Only notes containing
 the phrase are listed:
 

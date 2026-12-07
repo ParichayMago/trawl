@@ -158,23 +158,27 @@ func tokenize(text string) (tokens, also []string) {
 	rs := []rune(text)
 	for _, span := range tokenSpans(rs) {
 		word := rs[span[0]:span[1]]
+		a := ""
+		if bare := withoutFootnoteMark(word); bare != nil {
+			a = fold(string(bare))
+		}
 		tokens = append(tokens, fold(string(word)))
-		also = append(also, withoutFootnote(word))
+		also = append(also, a)
 	}
 	return tokens, also
 }
 
-// withoutFootnote returns the folded word without the raised digits it ends
-// in, or "" if it doesn't end in any or is nothing but them.
-func withoutFootnote(word []rune) string {
+// withoutFootnoteMark returns word without the raised digits it ends in, or
+// nil if it doesn't end in any or is nothing but them.
+func withoutFootnoteMark(word []rune) []rune {
 	end := len(word)
 	for end > 0 && isSuperscriptDigit(word[end-1]) {
 		end--
 	}
 	if end == len(word) || end == 0 {
-		return ""
+		return nil
 	}
-	return fold(string(word[:end]))
+	return word[:end]
 }
 
 func isSeparator(r rune) bool {
@@ -633,6 +637,12 @@ type Options struct {
 	// them as typed, but after that the time they were changed, not BM25,
 	// decides.
 	Since time.Time
+	// Literal matches each query word only as written, ignoring case alone:
+	// not with other accents or umlaut spellings, not in other forms, and
+	// raised or lowered digits only as such. Words in a note that end in
+	// raised digits are still also matched without them, as these are
+	// usually footnote marks.
+	Literal bool
 }
 
 // Find is Search with options. When opt sets tags, dates or folders the query may be
@@ -676,8 +686,11 @@ func (idx *Index) Find(query string, opt Options, limit int) []Result {
 		}
 		return false
 	}
+	if opt.Literal {
+		words = idx.literalWords(query, opt.Titles)
+	}
 	filtered := len(tags) > 0 || opt.From != "" || opt.To != "" || len(opt.Folders) > 0 || !opt.Since.IsZero()
-	return idx.search(query, limit, words, totalLen, length, allowed, filtered, !opt.Since.IsZero())
+	return idx.search(query, limit, words, totalLen, length, allowed, filtered, !opt.Since.IsZero(), opt.Literal)
 }
 
 // HasTag reports whether any note carries tag, as Options.Tags matches it.
@@ -698,8 +711,10 @@ func (idx *Index) HasTag(tag string) bool {
 // typed; otherwise BM25
 // orders them, or, when query looks for nothing, the notes' dates, oldest
 // first. If listAll is set and query looks for nothing, every
-// allowed note without an excluded term is returned.
-func (idx *Index) search(query string, limit int, words map[string]*Postings, totalLen int64, length func(Doc) int, allowed func(int32) bool, listAll, newest bool) []Result {
+// allowed note without an excluded term is returned. If lit is set, words
+// holds literal keys (see literalWords) and each query word matches only
+// itself.
+func (idx *Index) search(query string, limit int, words map[string]*Postings, totalLen int64, length func(Doc) int, allowed func(int32) bool, listAll, newest, lit bool) []Result {
 	if len(idx.Docs) == 0 {
 		return nil
 	}
@@ -710,6 +725,11 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 	}
 
 	terms := parseQuery(query)
+	how, typed := loose, asTyped
+	if lit {
+		terms = parseQueryWith(query, literalKey)
+		how, typed = literal, literal
+	}
 	required := 0
 	scores := make(map[int32]float64)
 	matched := make(map[int32]int)
@@ -719,7 +739,7 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 	positive := 0
 	for _, t := range terms {
 		if t.excluded {
-			for doc := range occurrences(words, t.words, false) {
+			for doc := range occurrences(words, t.words, how) {
 				excluded[doc] = true
 			}
 			continue
@@ -728,14 +748,14 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 		if t.required {
 			required++
 		}
-		counts := occurrences(words, t.words, false)
+		counts := occurrences(words, t.words, how)
 		if len(counts) == 0 {
 			if t.required {
 				return nil
 			}
 			continue
 		}
-		for doc := range occurrences(words, t.words, true) {
+		for doc := range occurrences(words, t.words, typed) {
 			exact[doc]++
 		}
 		df := float64(len(counts))
@@ -798,14 +818,22 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 	return results
 }
 
+// matching says which other words a query word stands for.
+type matching int
+
+const (
+	loose   matching = iota // its spellings and their other forms
+	asTyped                 // its spellings
+	literal                 // only itself
+)
+
 // occurrences counts, for each document containing them, how many times
-// words appear in a row according to postings. Each word also stands for its
-// other forms unless exact is set, and a word ending in "*" for every indexed
-// word that starts with it.
-func occurrences(postings map[string]*Postings, words []string, exact bool) map[int32]int {
+// words appear in a row according to postings, each word standing for what
+// expand makes of it.
+func occurrences(postings map[string]*Postings, words []string, how matching) map[int32]int {
 	lists := make([][]*Postings, len(words))
 	for i, w := range words {
-		if lists[i] = expand(postings, w, exact); len(lists[i]) == 0 {
+		if lists[i] = expand(postings, w, how); len(lists[i]) == 0 {
 			return nil
 		}
 	}
@@ -857,14 +885,17 @@ func occurrences(postings map[string]*Postings, words []string, exact bool) map[
 }
 
 // expand returns the postings of each spelling of word (see spellings and
-// withUmlautsFound) and,
-// unless exact is set, of the indexed words with the same stem as one of
-// them; or, if word ends in "*", of every word starting with a spelling of
-// what comes before.
-func expand(postings map[string]*Postings, word string, exact bool) []*Postings {
+// withUmlautsFound) and, when how is loose, of the indexed words with the
+// same stem as one of them; or, if word ends in "*", of every word starting
+// with a spelling of what comes before. When how is literal, word has no
+// other spellings.
+func expand(postings map[string]*Postings, word string, how matching) []*Postings {
 	prefix, isPrefix := strings.CutSuffix(word, "*")
 	if isPrefix {
-		keys := spellings(prefix)
+		keys := []string{prefix}
+		if how != literal {
+			keys = spellings(prefix)
+		}
 		var out []*Postings
 		for w, ps := range postings {
 			for _, k := range keys {
@@ -876,6 +907,12 @@ func expand(postings map[string]*Postings, word string, exact bool) []*Postings 
 		}
 		return out
 	}
+	if how == literal {
+		if ps := postings[word]; ps != nil {
+			return []*Postings{ps}
+		}
+		return nil
+	}
 	keys := withUmlautsFound(spellings(word), func(w string) bool { return postings[w] != nil })
 	var out []*Postings
 	seen := make(map[string]bool)
@@ -885,7 +922,7 @@ func expand(postings map[string]*Postings, word string, exact bool) []*Postings 
 			seen[k] = true
 		}
 	}
-	if exact {
+	if how == asTyped {
 		return out
 	}
 	// Every form of a word starts with its stem but for the last letter
@@ -956,23 +993,28 @@ func followedBy(p int32, next [][]int32) bool {
 // umlauts the notes hold, and so misses the spellings that follow from them
 // (see withUmlautsFound); the Snippet method of an Index doesn't.
 func Snippet(path, query string, width int) (int, string) {
-	return snippet(path, query, width, nil)
+	return snippet(path, query, width, nil, false)
 }
 
 // Snippet is like the Snippet function, but matches words exactly as a
-// search of idx does.
-func (idx *Index) Snippet(path, query string, width int) (int, string) {
-	return snippet(path, query, width, func(w string) bool { return idx.Words[w] != nil })
+// search of idx does, with Options.Literal set to literal.
+func (idx *Index) Snippet(path, query string, width int, literal bool) (int, string) {
+	return snippet(path, query, width, func(w string) bool { return idx.Words[w] != nil }, literal)
 }
 
-// snippet is Snippet, taking has to report whether a word is indexed.
-func snippet(path, query string, width int, has func(string) bool) (int, string) {
+// snippet is Snippet, taking has to report whether a word is indexed, and
+// lit to match words only as written.
+func snippet(path, query string, width int, has func(string) bool, lit bool) (int, string) {
 	text, err := readNote(path)
 	if err != nil {
 		return 0, ""
 	}
+	key := fold
+	if lit {
+		key = literalKey
+	}
 	var terms []term
-	for _, t := range parseQuery(query) {
+	for _, t := range parseQueryWith(query, key) {
 		if !t.excluded {
 			terms = append(terms, t)
 		}
@@ -998,8 +1040,11 @@ func snippet(path, query string, width int, has func(string) bool) (int, string)
 	for sc.Scan() {
 		line := []rune(strings.TrimSpace(sc.Text()))
 		for _, span := range tokenSpans(line) {
-			w := fold(string(line[span[0]:span[1]]))
-			also := withoutFootnote(line[span[0]:span[1]])
+			raw := line[span[0]:span[1]]
+			w, also := key(string(raw)), ""
+			if bare := withoutFootnoteMark(raw); bare != nil {
+				also = key(string(bare))
+			}
 			tokens = append(tokens, token{len(lines), span, w, stem(w), also, stem(also)})
 		}
 		lines = append(lines, line)
@@ -1016,7 +1061,7 @@ func snippet(path, query string, width int, has func(string) bool) (int, string)
 	for ti, t := range terms {
 		qs := make([]queryWord, len(t.words))
 		for j, w := range t.words {
-			qs[j] = newQueryWord(w, has)
+			qs[j] = newQueryWord(w, has, lit)
 		}
 		for i := 0; i+len(t.words) <= len(tokens); i++ {
 			ok, asTyped := true, true

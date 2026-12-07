@@ -36,7 +36,7 @@ func (idx *Index) Correct(query string, titles bool) (string, []Correction) {
 		for wi, w := range t.words {
 			to, ok := fixed[w]
 			if !ok {
-				if len(expand(words, w, false)) > 0 || titles && len(expand(idx.Words, w, false)) > 0 {
+				if len(expand(words, w, loose)) > 0 || titles && len(expand(idx.Words, w, loose)) > 0 {
 					continue
 				}
 				if to = closest(words, w); to == "" {
