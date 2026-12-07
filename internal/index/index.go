@@ -23,8 +23,9 @@ import (
 // version 3 records word positions for phrase search; version 4 indexes
 // titles; version 5 records tags; version 6 records dates; version 7 records
 // each note's size and modification time for Update; version 8 dates notes
-// by their year folders.
-const formatVersion = 8
+// by their year folders; version 9 keeps the modification day when it falls
+// within the year folder's year.
+const formatVersion = 9
 
 // BM25 parameters; these are the commonly used defaults.
 const (

@@ -112,20 +112,22 @@ As with tags, dates and no search words list every note in the span, oldest
 first. A note's date is the `date:` line in its front matter (`2019-03-12`,
 optionally followed by a time); or, if there is none, a date at the start of
 its file name, as in `2019-03-12-interview-miriam-katz-on-methane.md` or
-`20190312 interview.md`; or, if it sits in a folder named for a year, that
-year, however recently the note was changed: `2017/interviews/cat-labs.md`
-is from 2017. A month folder right inside the year folder, and a day folder
-right inside that, narrow it down: `2017/03/cat-labs.md` is from March 2017
-and `2017/03/12/cat-labs.md` from 12 March 2017. The innermost year folder
-counts. Only when none of these gives a date is it the day the file was last
-changed.
+`20190312 interview.md`; or, failing both, the day the file was last
+changed. A note in a folder named for a year, such as
+`2019/interviews/cat-labs.md`, keeps that day only if it falls within 2019;
+a note last changed in another year is dated just `2019`, so editing an old
+note doesn't move it to today. A month folder right inside the year folder,
+and a day folder right inside that, narrow this down: `2019/03/cat-labs.md`
+keeps its day only if it is in March 2019 and is otherwise dated `2019-03`,
+and `2019/03/12/cat-labs.md` is always from 12 March 2019. The innermost
+year folder counts.
 
-A note known only to be from a year (or a month) is found by a span that
-takes in the whole year (or month), such as `--from 2017 --to 2017` or
-`--from 2016`, but not by one that covers only part of it, such as
-`--from 2017-03 --to 2017-05`, since it may be from outside those months.
-Listings show such a note's date as `2017` or `2017-03`, ahead of the notes
-with full dates in that year or month.
+A note dated only by a year (or a month) is found by a span that takes in
+the whole year (or month), such as `--from 2019 --to 2019` or `--from 2018`,
+but not by one that covers only part of it, such as `--from 2019-03`, since
+it may be from outside those months. Listings show such a note's date as
+`2019` or `2019-03`, ahead of the notes with full dates in that year or
+month.
 
 To stay inside a folder, add `--in`. The folder counts from your notes
 folder and includes everything below it:

@@ -23,9 +23,10 @@ var (
 // or else a date at the start of its file name, such as
 // 2019-03-12-interview.md or 20190312 interview.md, or else the year folder
 // it sits in, as folderDate finds it, or else the day it was last modified.
-// The date is YYYY-MM-DD, except that a year folder without month and day
-// folders below it gives only YYYY, and one with only a month folder gives
-// YYYY-MM.
+// The day it was last modified also stands when it falls within what the
+// year folder gives. The date is YYYY-MM-DD, except that a note last
+// modified outside its year folder's year is dated YYYY, or YYYY-MM if a
+// month folder narrows it down.
 func noteDate(rel, text string, modified time.Time) string {
 	lines := noteLines(text)
 	end := frontMatterEnd(lines)
@@ -42,10 +43,13 @@ func noteDate(rel, text string, modified time.Time) string {
 			return d
 		}
 	}
+	day := modified.Local().Format(dateLayout)
 	if d := folderDate(rel); d != "" {
-		return d
+		if first, last := dateBounds(d); day < first || day > last {
+			return d
+		}
 	}
-	return modified.Local().Format(dateLayout)
+	return day
 }
 
 // folderDate returns the date the folders holding the note at rel give it:

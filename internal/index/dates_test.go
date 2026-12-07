@@ -1,6 +1,9 @@
 package index
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -36,6 +39,10 @@ func TestNoteDate(t *testing.T) {
 		{"file name beats year folder", "2017/2018-01-05 plan.md", "", "2018-01-05"},
 		{"not a year folder", "2017-trip/0123/12345/x.md", "", "2024-02-09"},
 		{"file named like a year", "2017.md", "", "2024-02-09"},
+		{"changed within the year folder's year", "2024/interviews/x.md", "", "2024-02-09"},
+		{"changed within the month folder's month", "2024/02/x.md", "", "2024-02-09"},
+		{"changed outside the month folder's month", "2024/03/x.md", "", "2024-03"},
+		{"day folder beats the day changed", "2024/02/05/x.md", "", "2024-02-05"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -99,5 +106,39 @@ func TestFindDatesByYearFolder(t *testing.T) {
 		if got := idx.Find("schrödinger", Options{From: first, To: last}, 0); len(got) != c.want {
 			t.Errorf("--from %q --to %q found %d notes, want %d", c.from, c.to, len(got), c.want)
 		}
+	}
+}
+
+func TestFindKeepsChangedDayInsideYearFolder(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"2019/untouched.md": "permafrost",
+		"2019/early.md":     "permafrost",
+		"2019/edited.md":    "permafrost",
+	})
+	for name, when := range map[string]time.Time{
+		"2019/untouched.md": time.Date(2019, 6, 15, 12, 0, 0, 0, time.Local),
+		"2019/early.md":     time.Date(2019, 1, 15, 12, 0, 0, 0, time.Local),
+	} {
+		if err := os.Chtimes(filepath.Join(root, filepath.FromSlash(name)), when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idx, err := Build(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dates := map[string]string{}
+	for _, d := range idx.Docs {
+		dates[d.Path] = d.Date
+	}
+	want := map[string]string{"2019/untouched.md": "2019-06-15", "2019/early.md": "2019-01-15", "2019/edited.md": "2019"}
+	if !reflect.DeepEqual(dates, want) {
+		t.Errorf("dates = %v, want %v", dates, want)
+	}
+	first, last, _ := DateRange("2019-03", "2021")
+	got := idx.Find("permafrost", Options{From: first, To: last}, 0)
+	if len(got) != 1 || filepath.Base(got[0].Path) != "untouched.md" {
+		t.Errorf("--from 2019-03 --to 2021 found %v, want only untouched.md", got)
 	}
 }
