@@ -807,7 +807,8 @@ func occurrences(postings map[string]*Postings, words []string, exact bool) map[
 	return counts
 }
 
-// expand returns the postings of each spelling of word (see spellings) and,
+// expand returns the postings of each spelling of word (see spellings and
+// withUmlautsFound) and,
 // unless exact is set, of the indexed words with the same stem as one of
 // them; or, if word ends in "*", of every word starting with a spelling of
 // what comes before.
@@ -826,7 +827,7 @@ func expand(postings map[string]*Postings, word string, exact bool) []*Postings 
 		}
 		return out
 	}
-	keys := spellings(word)
+	keys := withUmlautsFound(spellings(word), func(w string) bool { return postings[w] != nil })
 	var out []*Postings
 	seen := make(map[string]bool)
 	for _, k := range keys {
@@ -900,7 +901,22 @@ func followedBy(p int32, next [][]int32) bool {
 // and stretching to take in as many later matches as fit, with "…" marking
 // each side that was cut. It returns 0 and "" if the file cannot be read or
 // no line matches.
+//
+// Snippet matches words as a search does, except that it cannot tell which
+// umlauts the notes hold, and so misses the spellings that follow from them
+// (see withUmlautsFound); the Snippet method of an Index doesn't.
 func Snippet(path, query string, width int) (int, string) {
+	return snippet(path, query, width, nil)
+}
+
+// Snippet is like the Snippet function, but matches words exactly as a
+// search of idx does.
+func (idx *Index) Snippet(path, query string, width int) (int, string) {
+	return snippet(path, query, width, func(w string) bool { return idx.Words[w] != nil })
+}
+
+// snippet is Snippet, taking has to report whether a word is indexed.
+func snippet(path, query string, width int, has func(string) bool) (int, string) {
 	text, err := readNote(path)
 	if err != nil {
 		return 0, ""
@@ -946,7 +962,7 @@ func Snippet(path, query string, width int) (int, string) {
 	for ti, t := range terms {
 		qs := make([]queryWord, len(t.words))
 		for j, w := range t.words {
-			qs[j] = newQueryWord(w)
+			qs[j] = newQueryWord(w, has)
 		}
 		for i := 0; i+len(t.words) <= len(tokens); i++ {
 			ok, asTyped := true, true

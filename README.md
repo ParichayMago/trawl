@@ -48,8 +48,13 @@ arrives as an o followed by a separate accent mark, and ligatures such as ﬁ.
 
 The German umlauts also match their spelled-out form, in both directions:
 `Mueller` finds Müller, `Schroedinger` finds Schrödinger, and `Köhler`
-finds Koehler. `Muller` finds Müller but not Mueller, so that a plain vowel
-never stands for one followed by e; otherwise `pot` would find poet.
+finds Koehler. Once a note has the umlaut, all three spellings find the
+same notes: with Zürich in your notes, `Zürich`, `Zuerich` and `Zurich` each
+find Zürich, Zuerich and Zurich. Without a note that has the umlaut, an oe
+is taken as written and a bare o never stands for one, since otherwise
+`poet` would find pot: then `Schroedinger` finds Schroedinger and
+Schrödinger, `Schrodinger` finds Schrodinger and Schrödinger, and only
+`Schrödinger` finds all three.
 
 A word also finds its other English forms: `glacier` finds glaciers, `bee`
 finds bees, `drill` finds drilled and drilling, and `studies` finds study.

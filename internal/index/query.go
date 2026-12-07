@@ -112,10 +112,15 @@ type queryWord struct {
 	prefix bool     // whether the keys are prefixes
 }
 
-func newQueryWord(w string) queryWord {
+// newQueryWord prepares w, using has, if it isn't nil, to tell which words
+// are indexed.
+func newQueryWord(w string, has func(string) bool) queryWord {
 	var q queryWord
 	w, q.prefix = strings.CutSuffix(w, "*")
 	q.keys = spellings(w)
+	if !q.prefix && has != nil {
+		q.keys = withUmlautsFound(q.keys, has)
+	}
 	if !q.prefix {
 		for _, k := range q.keys {
 			if hasForms(k) {

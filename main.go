@@ -422,7 +422,7 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 	for _, f := range fixes {
 		fmt.Fprintf(stderr, "No note has %q; showing %q instead.\n", f.From, f.To)
 	}
-	show := func(path string) (int, string) { return index.Snippet(path, query, 100) }
+	show := func(path string) (int, string) { return idx.Snippet(path, query, 100) }
 	if *titles || listing {
 		show = index.Title
 	}

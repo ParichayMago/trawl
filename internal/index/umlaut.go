@@ -1,6 +1,9 @@
 package index
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // umlauts maps each umlaut that fold keeps to the vowel it is written as
 // without its dots.
@@ -108,4 +111,25 @@ func umlautsSpelledOut(w string) string {
 		}
 	}
 	return b.String()
+}
+
+// withUmlautsFound adds to the spellings keys of a query word the spellings
+// of each one that has umlauts and that has reports to be in the notes, so
+// that a word typed with ae, oe or ue finds everything the umlaut finds.
+// Schroedinger then also finds Schrodinger, but only if some note has
+// Schrödinger: without that, nothing tells that the oe stands for an umlaut,
+// and poet would find pot.
+func withUmlautsFound(keys []string, has func(string) bool) []string {
+	out := slices.Clone(keys)
+	for _, k := range keys {
+		if !strings.ContainsAny(k, "äöü") || !has(k) {
+			continue
+		}
+		for _, s := range spellings(k) {
+			if !slices.Contains(out, s) {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
 }
