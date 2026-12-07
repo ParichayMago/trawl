@@ -56,8 +56,9 @@ type Index struct {
 
 // Result is one search hit.
 type Result struct {
-	Path  string // absolute path to the note
-	Score float64
+	Path    string // absolute path to the note
+	Score   float64
+	Matched int // how many different query words the note contains
 }
 
 // IsNote reports whether a file name looks like a note trawl should index.
@@ -157,7 +158,9 @@ func (idx *Index) add(rel, text string) {
 }
 
 // Search ranks notes against the words in query using BM25 and returns at
-// most limit results, best first. A limit of zero or less returns all hits.
+// most limit results, best first. A note that contains more of the different
+// query words always ranks above one that contains fewer; BM25 orders notes
+// that contain the same number. A limit of zero or less returns all hits.
 func (idx *Index) Search(query string, limit int) []Result {
 	if len(idx.Docs) == 0 {
 		return nil
@@ -169,6 +172,7 @@ func (idx *Index) Search(query string, limit int) []Result {
 	}
 
 	scores := make(map[int32]float64)
+	matched := make(map[int32]int)
 	seen := make(map[string]bool)
 	for _, term := range Tokenize(query) {
 		if seen[term] {
@@ -185,17 +189,22 @@ func (idx *Index) Search(query string, limit int) []Result {
 			tf := float64(p.Count)
 			dl := float64(idx.Docs[p.Doc].Length)
 			scores[p.Doc] += idf * tf * (k1 + 1) / (tf + k1*(1-b+b*dl/avgLen))
+			matched[p.Doc]++
 		}
 	}
 
 	results := make([]Result, 0, len(scores))
 	for id, s := range scores {
 		results = append(results, Result{
-			Path:  filepath.Join(idx.Root, filepath.FromSlash(idx.Docs[id].Path)),
-			Score: s,
+			Path:    filepath.Join(idx.Root, filepath.FromSlash(idx.Docs[id].Path)),
+			Score:   s,
+			Matched: matched[id],
 		})
 	}
 	sort.Slice(results, func(i, j int) bool {
+		if results[i].Matched != results[j].Matched {
+			return results[i].Matched > results[j].Matched
+		}
 		if results[i].Score != results[j].Score {
 			return results[i].Score > results[j].Score
 		}

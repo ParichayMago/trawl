@@ -108,6 +108,36 @@ func TestSearchRanking(t *testing.T) {
 	}
 }
 
+func TestSearchNotesWithAllWordsComeFirst(t *testing.T) {
+	root := t.TempDir()
+	transcript := strings.Repeat("so we were talking about sleep and meals ", 300) +
+		"the liver has its own clock and food is a zeitgeber for it " +
+		strings.Repeat("so we were talking about sleep and meals ", 300)
+	writeFiles(t, root, map[string]string{
+		"2021/zeitgeber.md":   "# Zeitgeber\nZeitgeber: light is the main zeitgeber.",
+		"2022/transcript.txt": transcript,
+		"2023/liver.md":       "liver liver liver",
+		"2024/other.md":       "nothing relevant here",
+	})
+	idx, err := Build(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, query := range []string{"zeitgeber liver", "zeitgeber liver tundra"} {
+		got := idx.Search(query, 0)
+		if len(got) != 3 {
+			t.Fatalf("%q: got %d results, want 3: %v", query, len(got), got)
+		}
+		if filepath.Base(got[0].Path) != "transcript.txt" || got[0].Matched != 2 {
+			t.Errorf("%q: first result = %s (%d words), want transcript.txt with 2", query, got[0].Path, got[0].Matched)
+		}
+		if got[1].Matched != 1 || got[2].Matched != 1 {
+			t.Errorf("%q: later results matched %d and %d words, want 1 each", query, got[1].Matched, got[2].Matched)
+		}
+	}
+}
+
 func TestSearchRepeatedQueryWordCountsOnce(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{"a.md": "tax return", "b.md": "other"})

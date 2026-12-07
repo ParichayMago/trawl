@@ -22,7 +22,9 @@ if several tie, the earliest wins.
 
 Trawl indexes `.md`, `.markdown`, `.txt` and `.text` files in every subfolder,
 skipping hidden files and folders such as `.git` or `.obsidian`. Matching is
-case-insensitive on whole words, and results are ranked with BM25.
+case-insensitive on whole words. Notes containing more of your different
+search words always come first; notes with the same number are ranked with
+BM25.
 
 ## Where the index lives
 
