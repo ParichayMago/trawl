@@ -119,3 +119,41 @@ func TestParseInterspersedStopsAtDoubleDash(t *testing.T) {
 		t.Errorf("exit %d, stderr %q", code, errOut.String())
 	}
 }
+
+func TestSearchQuotedPhrase(t *testing.T) {
+	notes := t.TempDir()
+	for name, body := range map[string]string{
+		"apart.md":    "Ice on the pond. Core workout. Ice again, core again.",
+		"together.md": "Field season notes: we drilled an ice core near the camp, then flew home.",
+	} {
+		if err := os.WriteFile(filepath.Join(notes, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+
+	// The shell turns `trawl search "ice core"` into one argument without quotes;
+	// quotes typed inside an argument reach trawl as they are.
+	for _, args := range [][]string{{"ice core"}, {`"ice core"`}, {`"ice`, `core"`}} {
+		out.Reset()
+		errOut.Reset()
+		if code := run(append([]string{"search", "--index", indexFile}, args...), &out, &errOut); code != 0 {
+			t.Fatalf("search %q exit %d: %s", args, code, errOut.String())
+		}
+		if got := out.String(); !strings.Contains(got, "together.md:1\n") || strings.Contains(got, "apart.md") {
+			t.Errorf("search %q output = %q, want only together.md", args, got)
+		}
+	}
+
+	out.Reset()
+	if code := run([]string{"search", "--index", indexFile, "ice", "core"}, &out, &errOut); code != 0 {
+		t.Fatalf("search ice core exit %d: %s", code, errOut.String())
+	}
+	if got := out.String(); !strings.Contains(got, "apart.md") || !strings.Contains(got, "together.md") {
+		t.Errorf("unquoted search output = %q, want both notes", got)
+	}
+}

@@ -58,11 +58,21 @@ func TestLoadRejectsOlderIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := gob.NewEncoder(f).Encode(&Index{Version: 1, Postings: map[string][]Posting{}}); err != nil {
+	// The layout of indexes before version 3.
+	type posting struct{ Doc, Count int32 }
+	type oldIndex struct {
+		Version  int
+		Root     string
+		Docs     []Doc
+		Postings map[string][]posting
+		TotalLen int64
+	}
+	old := oldIndex{Version: 2, Docs: []Doc{{Path: "a.md", Length: 1}}, Postings: map[string][]posting{"a": {{0, 1}}}, TotalLen: 1}
+	if err := gob.NewEncoder(f).Encode(&old); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
 	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "run trawl index again") {
-		t.Errorf("Load of version 1 index = %v, want a rebuild message", err)
+		t.Errorf("Load of version 2 index = %v, want a rebuild message", err)
 	}
 }

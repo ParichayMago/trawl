@@ -15,10 +15,23 @@ Then search; the best matching notes come first:
     trawl search dentist floss
     trawl search -n 3 lisbon trip
 
+To find words standing together, put them in quotes. Only notes containing
+the exact phrase are listed:
+
+    trawl search "ice core"
+    trawl search "ice core" greenland
+
+In the second search every result has "ice core", and those that also mention
+greenland come first. Punctuation and line breaks between the words don't
+matter, so `"ice core"` also finds "ice-core", or "ice" ending one line and
+"core" starting the next. For the same reason a search for `e-mail` finds
+"e-mail" and "e mail" but not notes that merely contain "e" and "mail".
+
 Each hit shows its score, the full path to the note with a line number
 (`path:412`, which most editors and terminals can jump to), and that line.
-The line shown is the one containing the most of your different search words;
-if several tie, the earliest wins.
+The line shown is the one containing the most of your quoted phrases, then the
+most of your different search words and phrases; if several tie, the earliest
+wins.
 
 Trawl indexes `.md`, `.markdown`, `.txt` and `.text` files in every subfolder,
 skipping hidden files and folders such as `.git` or `.obsidian`. Symbolic
@@ -36,8 +49,8 @@ Windows editors saved); any note that isn't valid UTF-8 is read as
 Windows-1252.
 
 Matching is case-insensitive on whole words. Notes containing more of your
-different search words always come first; notes with the same number are
-ranked with BM25.
+different search words and phrases always come first; notes with the same
+number are ranked with BM25.
 
 ## Where the index lives
 

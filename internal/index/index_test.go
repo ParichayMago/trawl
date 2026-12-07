@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -247,8 +248,13 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(idx.Search("hello", 0), loaded.Search("hello", 0)) {
-		t.Fatal("loaded index gives different results")
+	for _, q := range []string{"hello", `"hello world"`} {
+		if !reflect.DeepEqual(idx.Search(q, 0), loaded.Search(q, 0)) {
+			t.Fatalf("loaded index gives different results for %s", q)
+		}
+	}
+	if got := loaded.Search(`"hello world"`, 0); len(got) != 1 {
+		t.Errorf("loaded index found %d notes with the phrase, want 1", len(got))
 	}
 	entries, _ := os.ReadDir(filepath.Dir(path))
 	if len(entries) != 1 {
@@ -367,5 +373,85 @@ func TestSnippetLongLineShowsMatch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestParseQuery(t *testing.T) {
+	got := parseQuery(`Ice "ice  Core" greenland "ice core" ice "" "unclosed phrase`)
+	want := []term{
+		{words: []string{"ice"}},
+		{words: []string{"ice", "core"}, required: true},
+		{words: []string{"greenland"}},
+		{words: []string{"unclosed", "phrase"}, required: true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseQuery = %+v, want %+v", got, want)
+	}
+}
+
+func TestSearchPhrase(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"apart.md":    "Ice on the pond. Core workout. Ice again, core again.",
+		"together.md": "Field season notes: we drilled an ice core near the camp, then packed up and flew home after a long week.",
+		"hyphen.md":   "The Ice-Core archive in Greenland",
+		"wrapped.md":  "the deepest ice\ncore ever drilled",
+		"reversed.md": "core ice",
+	})
+	idx, err := Build(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(rs []Result) []string {
+		var out []string
+		for _, r := range rs {
+			out = append(out, filepath.Base(r.Path))
+		}
+		return out
+	}
+
+	if got := idx.Search("ice core", 0); len(got) != 5 {
+		t.Errorf("loose words matched %v, want all 5 notes", names(got))
+	}
+
+	got := names(idx.Search(`"ice core"`, 0))
+	sort.Strings(got)
+	if want := []string{"hyphen.md", "together.md", "wrapped.md"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("phrase matched %v, want %v", got, want)
+	}
+
+	got = names(idx.Search(`"ice core" greenland`, 0))
+	if len(got) != 3 || got[0] != "hyphen.md" {
+		t.Errorf("phrase plus word = %v, want hyphen.md first of 3", got)
+	}
+
+	if got := idx.Search(`"core workout" "ice core"`, 0); len(got) != 0 {
+		t.Errorf("two phrases no note has together matched %v", names(got))
+	}
+	if got := idx.Search(`"ice cream" ice`, 0); len(got) != 0 {
+		t.Errorf("missing phrase matched %v", names(got))
+	}
+}
+
+func TestSnippetShowsPhrase(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "field.md")
+	body := "Ice on the pond; core workout after.\n" +
+		"We drilled an ice core today.\n" +
+		"Later the deepest ice\n" +
+		"core of the season.\n"
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, got := Snippet(p, `"ice core"`, 0); n != 2 || got != "We drilled an ice core today." {
+		t.Errorf("Snippet = %d, %q; want line 2, the drilling line", n, got)
+	}
+	if _, got := Snippet(p, `"ice core"`, 16); got != "…an ice core…" {
+		t.Errorf("short Snippet = %q, want %q", got, "…an ice core…")
+	}
+	if n, _ := Snippet(p, `"ice core" pond`, 0); n != 2 {
+		t.Errorf("Snippet for phrase plus word = line %d, want 2, the line with the phrase", n)
+	}
+	if n, _ := Snippet(p, `"deepest ice core"`, 0); n != 3 {
+		t.Errorf("Snippet for a phrase across lines = line %d, want 3, where it starts", n)
 	}
 }

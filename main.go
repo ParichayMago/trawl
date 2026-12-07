@@ -20,8 +20,10 @@ Usage:
   trawl index [--index FILE] [--skipped] DIR
                                      build the index for the notes in DIR;
                                      --skipped lists files left out and why
-  trawl search [--index FILE] [-n N] WORD...
-                                     list the notes that best match WORDs
+  trawl search [--index FILE] [-n N] WORD... | "PHRASE"...
+                                     list the notes that best match WORDs;
+                                     only notes containing each quoted
+                                     PHRASE word for word are listed
 
 The index is stored in %s
 unless --index or the TRAWL_INDEX environment variable says otherwise.
@@ -162,6 +164,21 @@ func plural(n int, one, many string) string {
 	return many
 }
 
+// searchQuery joins the search arguments into one query. The shell removes
+// the quotes from `trawl search "ice core"` but passes the words as a single
+// argument, so an argument holding several words becomes a quoted phrase.
+// Quotes that reach trawl, as in '"ice core" greenland', are kept as typed.
+func searchQuery(args []string) string {
+	parts := make([]string, len(args))
+	for i, a := range args {
+		if !strings.Contains(a, `"`) && len(index.Tokenize(a)) > 1 {
+			a = `"` + a + `"`
+		}
+		parts[i] = a
+	}
+	return strings.Join(parts, " ")
+}
+
 func runSearch(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trawl search", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -171,9 +188,9 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return 2
 	}
-	query := strings.Join(words, " ")
+	query := searchQuery(words)
 	if len(index.Tokenize(query)) == 0 {
-		fmt.Fprintln(stderr, "usage: trawl search [--index FILE] [-n N] WORD...")
+		fmt.Fprintln(stderr, `usage: trawl search [--index FILE] [-n N] WORD... | "PHRASE"...`)
 		return 2
 	}
 

@@ -3,6 +3,7 @@ package index
 
 import (
 	"bufio"
+	"encoding/binary"
 	"encoding/gob"
 	"errors"
 	"fmt"
@@ -17,8 +18,9 @@ import (
 
 // formatVersion changes whenever the on-disk layout or the way notes are read
 // changes, so an old index is rejected with a clear message instead of being
-// misread or silently missing words. Version 2 decodes non-UTF-8 notes.
-const formatVersion = 2
+// misread or silently missing words. Version 2 decodes non-UTF-8 notes;
+// version 3 records word positions for phrase search.
+const formatVersion = 3
 
 // BM25 parameters; these are the commonly used defaults.
 const (
@@ -39,18 +41,58 @@ type Doc struct {
 	Length int    // number of tokens
 }
 
-// Posting records how often a term occurs in one document.
-type Posting struct {
-	Doc   int32
-	Count int32
+// Postings lists the documents one word occurs in, in ascending order, and
+// where in each it occurs. Each field holds one value per document, so that
+// loading an index allocates a few slices per word rather than per document.
+type Postings struct {
+	Docs   []int32
+	Counts []int32 // occurrences in each document
+	// Gaps holds the word's token offsets, document after document, as
+	// uvarints, each the distance from the previous offset in the same
+	// document (the first from 0). Ends[i] is where Docs[i]'s offsets end.
+	Gaps []byte
+	Ends []int32
+}
+
+// positions returns the ascending token offsets of the word in the i-th
+// document of ps.
+func (ps *Postings) positions(i int) []int32 {
+	start := int32(0)
+	if i > 0 {
+		start = ps.Ends[i-1]
+	}
+	out := make([]int32, 0, ps.Counts[i])
+	var pos uint64
+	for buf := ps.Gaps[start:ps.Ends[i]]; len(buf) > 0; {
+		gap, n := binary.Uvarint(buf)
+		if n <= 0 {
+			break
+		}
+		pos += gap
+		out = append(out, int32(pos))
+		buf = buf[n:]
+	}
+	return out
+}
+
+// find returns the index of doc in ps.Docs, or -1.
+func (ps *Postings) find(doc int32) int {
+	i := sort.Search(len(ps.Docs), func(i int) bool { return ps.Docs[i] >= doc })
+	if i < len(ps.Docs) && ps.Docs[i] == doc {
+		return i
+	}
+	return -1
 }
 
 // Index is an inverted index over the notes under Root.
 type Index struct {
-	Version  int
-	Root     string
-	Docs     []Doc
-	Postings map[string][]Posting
+	Version int
+	Root    string
+	Docs    []Doc
+	// Words maps each word to where it occurs. (Indexes before version 3
+	// kept a differently shaped Postings field, which gob skips, so Load
+	// still reaches the version check.)
+	Words    map[string]*Postings
 	TotalLen int64
 }
 
@@ -58,7 +100,7 @@ type Index struct {
 type Result struct {
 	Path    string // absolute path to the note
 	Score   float64
-	Matched int // how many different query words the note contains
+	Matched int // how many different query words and phrases the note contains
 }
 
 // IsNote reports whether a file name looks like a note trawl should index.
@@ -112,9 +154,9 @@ func Build(root string, skipped func(Skip)) (*Index, error) {
 	}
 
 	idx := &Index{
-		Version:  formatVersion,
-		Root:     absRoot,
-		Postings: make(map[string][]Posting),
+		Version: formatVersion,
+		Root:    absRoot,
+		Words:   make(map[string]*Postings),
 	}
 	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -200,19 +242,34 @@ func (idx *Index) add(rel, text string) {
 	idx.Docs = append(idx.Docs, Doc{Path: rel, Length: len(tokens)})
 	idx.TotalLen += int64(len(tokens))
 
-	counts := make(map[string]int32)
-	for _, t := range tokens {
-		counts[t]++
+	positions := make(map[string][]int)
+	for i, t := range tokens {
+		positions[t] = append(positions[t], i)
 	}
-	for t, c := range counts {
-		idx.Postings[t] = append(idx.Postings[t], Posting{Doc: id, Count: c})
+	for t, pos := range positions {
+		ps := idx.Words[t]
+		if ps == nil {
+			ps = &Postings{}
+			idx.Words[t] = ps
+		}
+		ps.Docs = append(ps.Docs, id)
+		ps.Counts = append(ps.Counts, int32(len(pos)))
+		last := 0
+		for _, p := range pos {
+			ps.Gaps = binary.AppendUvarint(ps.Gaps, uint64(p-last))
+			last = p
+		}
+		ps.Ends = append(ps.Ends, int32(len(ps.Gaps)))
 	}
 }
 
-// Search ranks notes against the words in query using BM25 and returns at
-// most limit results, best first. A note that contains more of the different
-// query words always ranks above one that contains fewer; BM25 orders notes
-// that contain the same number. A limit of zero or less returns all hits.
+// Search ranks notes against query using BM25 and returns at most limit
+// results, best first. Words in double quotes form a phrase, which matches
+// only where its words stand next to each other, and only notes containing
+// every phrase are returned. A note that contains more of the different
+// query words and phrases always ranks above one that contains fewer; BM25
+// orders notes that contain the same number. A limit of zero or less returns
+// all hits.
 func (idx *Index) Search(query string, limit int) []Result {
 	if len(idx.Docs) == 0 {
 		return nil
@@ -223,30 +280,40 @@ func (idx *Index) Search(query string, limit int) []Result {
 		avgLen = 1
 	}
 
+	terms := parseQuery(query)
+	required := 0
 	scores := make(map[int32]float64)
 	matched := make(map[int32]int)
-	seen := make(map[string]bool)
-	for _, term := range Tokenize(query) {
-		if seen[term] {
+	requiredMatched := make(map[int32]int)
+	for _, t := range terms {
+		if t.required {
+			required++
+		}
+		counts := idx.occurrences(t.words)
+		if len(counts) == 0 {
+			if t.required {
+				return nil
+			}
 			continue
 		}
-		seen[term] = true
-		postings := idx.Postings[term]
-		if len(postings) == 0 {
-			continue
-		}
-		df := float64(len(postings))
+		df := float64(len(counts))
 		idf := math.Log(1 + (n-df+0.5)/(df+0.5))
-		for _, p := range postings {
-			tf := float64(p.Count)
-			dl := float64(idx.Docs[p.Doc].Length)
-			scores[p.Doc] += idf * tf * (k1 + 1) / (tf + k1*(1-b+b*dl/avgLen))
-			matched[p.Doc]++
+		for doc, c := range counts {
+			tf := float64(c)
+			dl := float64(idx.Docs[doc].Length)
+			scores[doc] += idf * tf * (k1 + 1) / (tf + k1*(1-b+b*dl/avgLen))
+			matched[doc]++
+			if t.required {
+				requiredMatched[doc]++
+			}
 		}
 	}
 
 	results := make([]Result, 0, len(scores))
 	for id, s := range scores {
+		if requiredMatched[id] < required {
+			continue
+		}
 		results = append(results, Result{
 			Path:    filepath.Join(idx.Root, filepath.FromSlash(idx.Docs[id].Path)),
 			Score:   s,
@@ -266,6 +333,62 @@ func (idx *Index) Search(query string, limit int) []Result {
 		results = results[:limit]
 	}
 	return results
+}
+
+// occurrences counts, for each document containing them, how many times
+// words appear in a row.
+func (idx *Index) occurrences(words []string) map[int32]int {
+	lists := make([]*Postings, len(words))
+	for i, w := range words {
+		lists[i] = idx.Words[w]
+		if lists[i] == nil {
+			return nil
+		}
+	}
+	first := lists[0]
+	counts := make(map[int32]int)
+	if len(words) == 1 {
+		for i, doc := range first.Docs {
+			counts[doc] = int(first.Counts[i])
+		}
+		return counts
+	}
+	at := make([]int, len(words)-1)
+docs:
+	for i, doc := range first.Docs {
+		for j, ps := range lists[1:] {
+			if at[j] = ps.find(doc); at[j] < 0 {
+				continue docs
+			}
+		}
+		next := make([][]int32, len(at))
+		for j, ps := range lists[1:] {
+			next[j] = ps.positions(at[j])
+		}
+		c := 0
+		for _, p := range first.positions(i) {
+			if followedBy(p, next) {
+				c++
+			}
+		}
+		if c > 0 {
+			counts[doc] = c
+		}
+	}
+	return counts
+}
+
+// followedBy reports whether each of the ascending position lists in next
+// holds the position that many places after p.
+func followedBy(p int32, next [][]int32) bool {
+	for i, ps := range next {
+		want := p + int32(i) + 1
+		j := sort.Search(len(ps), func(j int) bool { return ps[j] >= want })
+		if j == len(ps) || ps[j] != want {
+			return false
+		}
+	}
+	return true
 }
 
 // Save writes the index to path, creating parent directories as needed. The
@@ -318,9 +441,11 @@ func Load(path string) (*Index, error) {
 }
 
 // Snippet finds the line of the file at path that contains the most
-// different query words, preferring the earliest such line, and returns its
-// 1-based line number and text. A line longer than width runes is cut to a
-// window starting near the first matching word and stretching to take in as
+// quoted phrases, then the most different query words and phrases overall,
+// preferring the earliest such line, and returns its 1-based line number and
+// text. A phrase that runs onto the next line counts for the line where it
+// starts. A line longer than width runes is
+// cut to a window starting near the first match and stretching to take in as
 // many later matches as fit, with "…" marking each side that was cut. It
 // returns 0 and "" if the file cannot be read or no line matches.
 func Snippet(path, query string, width int) (int, string) {
@@ -328,51 +453,92 @@ func Snippet(path, query string, width int) (int, string) {
 	if err != nil {
 		return 0, ""
 	}
-	want := make(map[string]bool)
-	for _, t := range Tokenize(query) {
-		want[t] = true
-	}
-	if len(want) == 0 {
+	terms := parseQuery(query)
+	if len(terms) == 0 {
 		return 0, ""
 	}
 
+	type token struct {
+		line int // index into lines
+		span [2]int
+		word string
+	}
 	var (
-		bestLine    int
-		bestCount   int
-		bestText    []rune
-		bestMatches [][2]int
+		lines  [][]rune
+		tokens []token
 	)
 	sc := bufio.NewScanner(strings.NewReader(text))
 	sc.Buffer(make([]byte, 0, 64*1024), len(text)+1)
-	for n := 1; sc.Scan(); n++ {
+	for sc.Scan() {
 		line := []rune(strings.TrimSpace(sc.Text()))
-		found := make(map[string]bool)
-		var matches [][2]int
 		for _, span := range tokenSpans(line) {
-			if w := strings.ToLower(string(line[span[0]:span[1]])); want[w] {
-				found[w] = true
-				matches = append(matches, span)
-			}
+			tokens = append(tokens, token{len(lines), span, strings.ToLower(string(line[span[0]:span[1]]))})
 		}
-		if len(found) > bestCount {
-			bestLine, bestCount, bestText, bestMatches = n, len(found), line, matches
-			if bestCount == len(want) {
-				break
+		lines = append(lines, line)
+	}
+
+	found := make([]map[int]bool, len(lines)) // terms matched on each line
+	matches := make([][][2]int, len(lines))
+	for ti, t := range terms {
+		for i := 0; i+len(t.words) <= len(tokens); i++ {
+			ok := true
+			for j, w := range t.words {
+				if tokens[i+j].word != w {
+					ok = false
+					break
+				}
 			}
+			if !ok {
+				continue
+			}
+			l := tokens[i].line
+			span := tokens[i].span
+			for j := 1; j < len(t.words) && tokens[i+j].line == l; j++ {
+				span[1] = tokens[i+j].span[1]
+			}
+			if found[l] == nil {
+				found[l] = make(map[int]bool)
+			}
+			found[l][ti] = true
+			matches[l] = append(matches[l], span)
 		}
 	}
-	if bestLine == 0 {
+
+	// Phrases decide which notes match at all, so a line holding more of
+	// them wins before the count of all terms is compared.
+	phrases := func(l int) int {
+		n := 0
+		for ti := range found[l] {
+			if terms[ti].required {
+				n++
+			}
+		}
+		return n
+	}
+	best := -1
+	for l := range lines {
+		if len(found[l]) == 0 {
+			continue
+		}
+		if best < 0 || phrases(l) > phrases(best) ||
+			phrases(l) == phrases(best) && len(found[l]) > len(found[best]) {
+			best = l
+		}
+	}
+	if best < 0 {
 		return 0, ""
 	}
 
-	start, end := bestMatches[0][0], bestMatches[0][1]
-	for _, m := range bestMatches[1:] {
+	ms := matches[best]
+	sort.Slice(ms, func(i, j int) bool { return ms[i][0] < ms[j][0] })
+	start, end := ms[0][0], ms[0][1]
+	for _, m := range ms[1:] {
 		if m[1]-start > width-2 {
 			break
 		}
-		end = m[1]
+		end = max(end, m[1])
 	}
-	return bestLine, excerpt(bestText, start, end, width)
+	return best + 1, excerpt(lines[best], start, end, width)
 }
 
 // tokenSpans returns the [start, end) rune offsets of the tokens in line,
