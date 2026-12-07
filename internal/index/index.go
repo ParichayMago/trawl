@@ -256,11 +256,12 @@ func Load(path string) (*Index, error) {
 	return &idx, nil
 }
 
-// Snippet finds the first line of the file at path that contains one of the
-// query words and returns its 1-based line number and text. A line longer
-// than width runes is cut to a window around the first matching word, with
-// "…" marking each side that was cut. It returns 0 and "" if the file cannot
-// be read or no line matches.
+// Snippet finds the line of the file at path that contains the most
+// different query words, preferring the earliest such line, and returns its
+// 1-based line number and text. A line longer than width runes is cut to a
+// window starting near the first matching word and stretching to take in as
+// many later matches as fit, with "…" marking each side that was cut. It
+// returns 0 and "" if the file cannot be read or no line matches.
 func Snippet(path, query string, width int) (int, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -270,17 +271,47 @@ func Snippet(path, query string, width int) (int, string) {
 	for _, t := range Tokenize(query) {
 		want[t] = true
 	}
+	if len(want) == 0 {
+		return 0, ""
+	}
+
+	var (
+		bestLine    int
+		bestCount   int
+		bestText    []rune
+		bestMatches [][2]int
+	)
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 0, 64*1024), len(data)+1)
 	for n := 1; sc.Scan(); n++ {
 		line := []rune(strings.TrimSpace(sc.Text()))
+		found := make(map[string]bool)
+		var matches [][2]int
 		for _, span := range tokenSpans(line) {
-			if want[strings.ToLower(string(line[span[0]:span[1]]))] {
-				return n, excerpt(line, span[0], span[1], width)
+			if w := strings.ToLower(string(line[span[0]:span[1]])); want[w] {
+				found[w] = true
+				matches = append(matches, span)
+			}
+		}
+		if len(found) > bestCount {
+			bestLine, bestCount, bestText, bestMatches = n, len(found), line, matches
+			if bestCount == len(want) {
+				break
 			}
 		}
 	}
-	return 0, ""
+	if bestLine == 0 {
+		return 0, ""
+	}
+
+	start, end := bestMatches[0][0], bestMatches[0][1]
+	for _, m := range bestMatches[1:] {
+		if m[1]-start > width-2 {
+			break
+		}
+		end = m[1]
+	}
+	return bestLine, excerpt(bestText, start, end, width)
 }
 
 // tokenSpans returns the [start, end) rune offsets of the tokens in line,

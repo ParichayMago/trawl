@@ -173,6 +173,41 @@ func TestSnippet(t *testing.T) {
 	}
 }
 
+func TestSnippetPrefersLineWithMostQueryWords(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "reading.md")
+	body := "# Permafrost\n" +
+		"Permafrost, permafrost, permafrost everywhere.\n" +
+		"\n" +
+		"Notes on the book.\n" +
+		"Roads buckle where the permafrost thaws\n" +
+		"Later: roads and permafrost again.\n"
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, got := Snippet(p, "permafrost roads", 100); n != 5 || got != "Roads buckle where the permafrost thaws" {
+		t.Errorf("Snippet = %d, %q; want line 5, the roads line", n, got)
+	}
+	if n, _ := Snippet(p, "permafrost", 100); n != 1 {
+		t.Errorf("single-word Snippet = line %d, want the first match, line 1", n)
+	}
+	if n, _ := Snippet(p, "permafrost roads tundra", 100); n != 5 {
+		t.Errorf("Snippet with an unmatched word = line %d, want 5", n)
+	}
+}
+
+func TestSnippetLongLineKeepsSeveralMatchesInView(t *testing.T) {
+	filler := strings.Repeat("and so on ", 100)
+	p := filepath.Join(t.TempDir(), "transcript.txt")
+	line := filler + "roads buckle where the permafrost thaws " + filler
+	if err := os.WriteFile(p, []byte(line+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, got := Snippet(p, "permafrost roads", 60)
+	if !strings.Contains(got, "roads buckle where the permafrost thaws") {
+		t.Errorf("Snippet = %q, want both words in view", got)
+	}
+}
+
 func TestSnippetLineNumberWithCRLF(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "win.txt")
 	if err := os.WriteFile(p, []byte("one\r\ntwo\r\n\r\nthe zeitgeber\r\n"), 0o644); err != nil {

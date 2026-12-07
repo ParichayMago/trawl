@@ -15,9 +15,10 @@ Then search; the best matching notes come first:
     trawl search dentist floss
     trawl search -n 3 lisbon trip
 
-Each hit shows its score, the full path to the note with the number of the
-first line that contains one of your words (`path:412`, which most editors and
-terminals can jump to), and that line.
+Each hit shows its score, the full path to the note with a line number
+(`path:412`, which most editors and terminals can jump to), and that line.
+The line shown is the one containing the most of your different search words;
+if several tie, the earliest wins.
 
 Trawl indexes `.md`, `.markdown`, `.txt` and `.text` files in every subfolder,
 skipping hidden files and folders such as `.git` or `.obsidian`. Matching is
