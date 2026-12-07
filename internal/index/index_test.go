@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func writeFiles(t *testing.T, root string, files map[string]string) {
@@ -160,10 +162,49 @@ func TestSnippet(t *testing.T) {
 	if got, want := Snippet(p, "tomato", 0), "We planted Tomatoes and tomato seeds."; got != want {
 		t.Errorf("Snippet = %q, want %q", got, want)
 	}
-	if got, want := Snippet(p, "tomato", 10), "We plante…"; got != want {
+	if got, want := Snippet(p, "tomato", 10), "…tomato…"; got != want {
 		t.Errorf("short Snippet = %q, want %q", got, want)
 	}
 	if got := Snippet(p, "absent", 0); got != "" {
 		t.Errorf("Snippet for absent word = %q", got)
+	}
+}
+
+func TestSnippetLongLineShowsMatch(t *testing.T) {
+	filler := strings.Repeat("speaker one said something about sleep ", 200)
+	cases := []struct {
+		name, line, prefix, suffix string
+	}{
+		{"middle", filler + "the Zeitgeber, light, " + filler, "…", "…"},
+		{"start", "Zeitgeber, light, " + filler, "Zeitgeber", "…"},
+		{"end", filler + "and finally the zeitgeber.", "…", "zeitgeber."},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "transcript.txt")
+			if err := os.WriteFile(p, []byte("# Transcript\n"+c.line+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got := Snippet(p, "zeitgeber", 100)
+			if !strings.Contains(strings.ToLower(got), "zeitgeber") {
+				t.Fatalf("Snippet = %q, want it to show zeitgeber", got)
+			}
+			if n := utf8.RuneCountInString(got); n > 100 {
+				t.Errorf("Snippet is %d runes, want at most 100: %q", n, got)
+			}
+			if !strings.HasPrefix(got, c.prefix) || !strings.HasSuffix(got, c.suffix) {
+				t.Errorf("Snippet = %q, want prefix %q and suffix %q", got, c.prefix, c.suffix)
+			}
+			// Cut edges fall on word boundaries, so every word shown is whole.
+			whole := make(map[string]bool)
+			for _, w := range Tokenize(c.line) {
+				whole[w] = true
+			}
+			for _, w := range Tokenize(got) {
+				if !whole[w] {
+					t.Errorf("Snippet %q has partial word %q", got, w)
+				}
+			}
+		})
 	}
 }

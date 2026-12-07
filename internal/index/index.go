@@ -257,8 +257,9 @@ func Load(path string) (*Index, error) {
 }
 
 // Snippet returns the first line of the file at path that contains one of the
-// query words, trimmed to at most width runes. It returns "" if the file
-// cannot be read or no line matches.
+// query words. A line longer than width runes is cut to a window around the
+// first matching word, with "…" marking each side that was cut. It returns
+// "" if the file cannot be read or no line matches.
 func Snippet(path, query string, width int) string {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -271,23 +272,84 @@ func Snippet(path, query string, width int) string {
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 0, 64*1024), len(data)+1)
 	for sc.Scan() {
-		line := sc.Text()
-		for _, t := range Tokenize(line) {
-			if want[t] {
-				return shorten(strings.TrimSpace(line), width)
+		line := []rune(strings.TrimSpace(sc.Text()))
+		for _, span := range tokenSpans(line) {
+			if want[strings.ToLower(string(line[span[0]:span[1]]))] {
+				return excerpt(line, span[0], span[1], width)
 			}
 		}
 	}
 	return ""
 }
 
-func shorten(s string, width int) string {
-	r := []rune(s)
-	if width <= 0 || len(r) <= width {
-		return s
+// tokenSpans returns the [start, end) rune offsets of the tokens in line,
+// split the same way as Tokenize.
+func tokenSpans(line []rune) [][2]int {
+	var spans [][2]int
+	start := -1
+	for i, r := range line {
+		if isSeparator(r) {
+			if start >= 0 {
+				spans = append(spans, [2]int{start, i})
+				start = -1
+			}
+		} else if start < 0 {
+			start = i
+		}
 	}
-	if width <= 1 {
-		return "…"
+	if start >= 0 {
+		spans = append(spans, [2]int{start, len(line)})
 	}
-	return string(r[:width-1]) + "…"
+	return spans
+}
+
+// excerpt returns at most width runes of line centred on line[start:end],
+// moving cut edges to word boundaries where that doesn't lose the match.
+func excerpt(line []rune, start, end, width int) string {
+	if width <= 0 || len(line) <= width {
+		return string(line)
+	}
+	// Leave room for an ellipsis on each side.
+	w := width - 2
+	if w < 1 {
+		w = 1
+	}
+	begin := start - (w-(end-start))/2
+	if begin > start {
+		begin = start
+	}
+	begin = max(0, min(begin, len(line)-w))
+	stop := begin + w
+	// Give the unused ellipsis slot to the text when one side isn't cut.
+	if begin == 0 {
+		stop++
+	} else if stop == len(line) {
+		begin--
+	}
+
+	if begin > 0 && !isSeparator(line[begin-1]) {
+		for b := begin; b < start; b++ {
+			if isSeparator(line[b]) {
+				begin = b
+				break
+			}
+		}
+	}
+	if stop < len(line) && !isSeparator(line[stop]) {
+		for s := stop; s > end; s-- {
+			if isSeparator(line[s-1]) {
+				stop = s
+				break
+			}
+		}
+	}
+
+	out := strings.TrimSpace(string(line[begin:stop]))
+	if begin > 0 {
+		out = "…" + out
+	}
+	if stop < len(line) {
+		out += "…"
+	}
+	return out
 }
