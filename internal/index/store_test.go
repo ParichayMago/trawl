@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
+	"time"
 )
 
 func TestLoadDamagedIndex(t *testing.T) {
@@ -91,5 +93,46 @@ func TestRebuild(t *testing.T) {
 	os.Rename(transcripts, away)
 	if _, _, err := Rebuild([]string{notes, transcripts}, nil); err == nil {
 		t.Error("Rebuild succeeded with no folder to read")
+	}
+}
+
+func TestCheckTimes(t *testing.T) {
+	notes, transcripts := twoFolders(t)
+	idx, err := Build([]string{notes, transcripts}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "index.gob")
+	if err := idx.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	built := slices.Clone(idx.Scanned)
+
+	// A later check of the notes alone, with the transcripts offline.
+	idx.Scanned[0] += 1e9
+	if err := idx.SaveCheckTimes(path); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.CaughtUp(0).Equal(idx.CaughtUp(0)) || !loaded.CaughtUp(1).Equal(time.Unix(0, built[1])) {
+		t.Errorf("caught up %v and %v, want %v and %v", loaded.CaughtUp(0), loaded.CaughtUp(1), idx.CaughtUp(0), time.Unix(0, built[1]))
+	}
+	if loaded.Notes(0) != 3 || loaded.Notes(1) != 3 {
+		t.Errorf("Notes = %d, %d; want 3, 3", loaded.Notes(0), loaded.Notes(1))
+	}
+
+	// Times recorded for other folders, or garbled, are ignored.
+	other, _ := Build([]string{notes}, nil)
+	other.Scanned[0] += 5e9
+	other.SaveCheckTimes(path)
+	if loaded, _ := Load(path); !loaded.CaughtUp(0).Equal(time.Unix(0, built[0])) {
+		t.Errorf("times for other folders were used")
+	}
+	os.WriteFile(path+".checked", []byte("garbage"), 0o644)
+	if _, err := Load(path); err != nil {
+		t.Errorf("Load with garbled check times = %v", err)
 	}
 }

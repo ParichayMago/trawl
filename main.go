@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,6 +48,11 @@ Usage:
                                      with --tag, --from, --to, --in or
                                      --changed and no WORDs, every such note
                                      is listed
+  trawl status [--index FILE]
+                                     show where the index is and how big,
+                                     and for each folder it covers how many
+                                     notes it holds, when it was last caught
+                                     up with and whether it can be read now
 
 The index is stored in %s
 unless --index or the TRAWL_INDEX environment variable says otherwise.
@@ -66,6 +72,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runIndex(args[1:], stdout, stderr)
 	case "search":
 		return runSearch(args[1:], stdout, stderr)
+	case "status":
+		return runStatus(args[1:], time.Now(), stdout, stderr)
 	case "help", "-h", "-help", "--help":
 		fmt.Fprintf(stdout, usage, defaultIndexPath())
 		return 0
@@ -309,12 +317,15 @@ func loadCurrent(indexPath string, stderr io.Writer) (*index.Index, bool) {
 			fmt.Fprintf(stderr, "trawl: %v; searching the other folders\n", err)
 		}
 	}
+	// The index in memory is current either way, so a failure here only
+	// means the next search reads the same notes again.
 	if changed {
-		// The index in memory is current either way, so a failure here only
-		// means the next search reads the same notes again.
 		if err := idx.Save(indexPath); err != nil {
 			fmt.Fprintf(stderr, "trawl: saving the updated index: %v\n", err)
 		}
+	} else {
+		// Only the times of catching up changed; trawl status shows them.
+		idx.SaveCheckTimes(indexPath)
 	}
 	return idx, true
 }
@@ -432,4 +443,115 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "        %s\n", snippet)
 	}
 	return 0
+}
+
+func runStatus(args []string, now time.Time, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("trawl status", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	indexPath := flags.String("index", defaultIndexPath(), "index `file` to describe")
+	rest, err := parseInterspersed(flags, args, nil)
+	if err != nil {
+		return 2
+	}
+	if len(rest) > 0 {
+		fmt.Fprintln(stderr, "usage: trawl status [--index FILE]")
+		return 2
+	}
+
+	info, err := os.Stat(*indexPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintf(stdout, "No index at %s yet; run \"trawl index DIR...\" to build one.\n", *indexPath)
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "trawl: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Index file: %s, %s, written %s\n", *indexPath, byteSize(info.Size()), when(info.ModTime(), now))
+
+	idx, err := index.Load(*indexPath)
+	var bad *index.UnreadableError
+	switch {
+	case errors.As(err, &bad) && len(bad.Roots) > 0:
+		fmt.Fprintf(stdout, "\nThe index %s; the next search builds it again from %s.\n", bad.Problem(), strings.Join(bad.Roots, " and "))
+		return 1
+	case errors.As(err, &bad):
+		fmt.Fprintf(stdout, "\nThe index %s and doesn't say which folders it covers; run \"trawl index DIR...\" to build it again.\n", bad.Problem())
+		return 1
+	case err != nil:
+		fmt.Fprintf(stderr, "trawl: %v\n", err)
+		return 1
+	}
+
+	folderWidth, notesWidth := len("Folder"), len("Notes")
+	for i, root := range idx.Roots {
+		folderWidth = max(folderWidth, len(root))
+		notesWidth = max(notesWidth, len(strconv.Itoa(idx.Notes(i))))
+	}
+	fmt.Fprintf(stdout, "\n%-*s  %*s  %s\n", folderWidth, "Folder", notesWidth, "Notes", "Last caught up")
+	for i, root := range idx.Roots {
+		fmt.Fprintf(stdout, "%-*s  %*d  %s\n", folderWidth, root, notesWidth, idx.Notes(i), when(idx.CaughtUp(i), now))
+		if err := readableFolder(root); err != nil {
+			fmt.Fprintf(stdout, "  cannot be read now: %v; searches leave it out until it can\n", err)
+		}
+	}
+	fmt.Fprintf(stdout, "\n%d %s in %d %s.\n", len(idx.Docs), plural(len(idx.Docs), "note", "notes"), len(idx.Roots), plural(len(idx.Roots), "folder", "folders"))
+	return 0
+}
+
+// readableFolder returns why dir cannot be searched, or nil if it can.
+func readableFolder(dir string) error {
+	f, err := os.Open(dir)
+	if err == nil {
+		_, err = f.ReadDir(1)
+		f.Close()
+		if err == io.EOF {
+			err = nil
+		}
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	return err
+}
+
+// when formats t as a local date and time followed by how long before now
+// it was, as in "2026-12-07 14:32 (5 minutes ago)".
+func when(t, now time.Time) string {
+	if t.Unix() <= 0 {
+		return "never"
+	}
+	ago := now.Sub(t)
+	var rel string
+	switch {
+	case ago < time.Minute:
+		rel = "just now"
+	case ago < time.Hour:
+		n := int(ago / time.Minute)
+		rel = fmt.Sprintf("%d %s ago", n, plural(n, "minute", "minutes"))
+	case ago < 48*time.Hour:
+		n := int(ago / time.Hour)
+		rel = fmt.Sprintf("%d %s ago", n, plural(n, "hour", "hours"))
+	default:
+		n := int(ago / (24 * time.Hour))
+		rel = fmt.Sprintf("%d days ago", n)
+	}
+	return t.Local().Format("2006-01-02 15:04") + " (" + rel + ")"
+}
+
+// byteSize formats a file size the way most file managers do, as in
+// "12.3 MB".
+func byteSize(n int64) string {
+	if n < 1000 {
+		return fmt.Sprintf("%d %s", n, plural(int(n), "byte", "bytes"))
+	}
+	f, unit := float64(n)/1000, "kB"
+	for _, u := range []string{"MB", "GB", "TB"} {
+		if f < 1000 {
+			break
+		}
+		f, unit = f/1000, u
+	}
+	return fmt.Sprintf("%.1f %s", f, unit)
 }

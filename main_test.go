@@ -838,3 +838,110 @@ func TestSearchRebuildsWithAFolderOffline(t *testing.T) {
 		t.Errorf("search once back: exit %d, stderr %q, output %q", code, errOut.String(), got)
 	}
 }
+
+func TestStatus(t *testing.T) {
+	base := t.TempDir()
+	notes, transcripts := filepath.Join(base, "notes"), filepath.Join(base, "transcripts")
+	old := time.Now().Add(-time.Hour)
+	for name, body := range map[string]string{
+		"notes/2019/a.md":  "permafrost",
+		"notes/2019/b.md":  "roads",
+		"notes/c.txt":      "methane",
+		"transcripts/k.md": "katz",
+	} {
+		p := filepath.Join(base, filepath.FromSlash(name))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(body), 0o644)
+		os.Chtimes(p, old, old)
+	}
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"status", "--index", indexFile}, &out, &errOut); code != 1 || !strings.Contains(out.String(), "No index at "+indexFile) {
+		t.Errorf("status without index: exit %d, output %q", code, out.String())
+	}
+	if code := run([]string{"index", "--index", indexFile, notes, transcripts}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+	built, _ := os.Stat(indexFile)
+
+	status := func(now time.Time) (int, string) {
+		out.Reset()
+		errOut.Reset()
+		return runStatus([]string{"--index", indexFile}, now, &out, &errOut), out.String()
+	}
+	// The times shown are local, and to the minute.
+	at := func(t time.Time) string { return t.Local().Format("2006-01-02 15:04") }
+	later := time.Now().Add(3 * time.Hour)
+	code, got := status(later)
+	fresh, err := index.Load(indexFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf(`Index file: %s, %s, written %s (3 hours ago)
+
+Folder%s  Notes  Last caught up
+%s  %s3  %s (3 hours ago)
+%s      1  %s (3 hours ago)
+
+4 notes in 2 folders.
+`, indexFile, byteSize(built.Size()), at(built.ModTime()), strings.Repeat(" ", len(transcripts)-len("Folder")),
+		notes+strings.Repeat(" ", len(transcripts)-len(notes)), "    ", at(fresh.CaughtUp(0)), transcripts, at(fresh.CaughtUp(1)))
+	if code != 0 || got != want {
+		t.Errorf("status: exit %d\n got %q\nwant %q", code, got, want)
+	}
+
+	// A search with nothing to catch up on leaves the index file alone but
+	// still records that it caught up.
+	time.Sleep(10 * time.Millisecond)
+	if code := run([]string{"search", "--index", indexFile, "katz"}, &out, &errOut); code != 0 {
+		t.Fatalf("search exit %d: %s", code, errOut.String())
+	}
+	if after, _ := os.Stat(indexFile); !after.ModTime().Equal(built.ModTime()) {
+		t.Errorf("search rewrote the index with nothing to catch up on")
+	}
+	idx, err := index.Load(indexFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !idx.CaughtUp(1).After(built.ModTime()) {
+		t.Errorf("caught up %v, not after the index was built at %v", idx.CaughtUp(1), built.ModTime())
+	}
+
+	os.Rename(transcripts, transcripts+".away")
+	if _, got := status(later); !strings.Contains(got, transcripts+"      1  ") || !strings.Contains(got, "\n  cannot be read now: no such file or directory; searches leave it out until it can\n") {
+		t.Errorf("status with transcripts away = %q", got)
+	}
+	os.Rename(transcripts+".away", transcripts)
+
+	data, _ := os.ReadFile(indexFile)
+	os.WriteFile(indexFile, data[:len(data)-1], 0o644)
+	if code, got := status(later); code != 1 || !strings.Contains(got, "\nThe index is damaged (unexpected EOF); the next search builds it again from "+notes+" and "+transcripts+".\n") {
+		t.Errorf("status of damaged index: exit %d, output %q", code, got)
+	}
+}
+
+func TestWhenAndByteSize(t *testing.T) {
+	now := time.Date(2026, 12, 7, 14, 32, 0, 0, time.Local)
+	for ago, want := range map[time.Duration]string{
+		10 * time.Second:     "just now",
+		time.Minute:          "1 minute ago",
+		59 * time.Minute:     "59 minutes ago",
+		time.Hour:            "1 hour ago",
+		47 * time.Hour:       "47 hours ago",
+		50 * time.Hour:       "2 days ago",
+		400 * 24 * time.Hour: "400 days ago",
+	} {
+		then := now.Add(-ago)
+		if got, want := when(then, now), then.Format("2006-01-02 15:04")+" ("+want+")"; got != want {
+			t.Errorf("when(%v ago) = %q, want %q", ago, got, want)
+		}
+	}
+	if got := when(time.Unix(0, 0), now); got != "never" {
+		t.Errorf("when(zero) = %q", got)
+	}
+	for n, want := range map[int64]string{1: "1 byte", 999: "999 bytes", 1000: "1.0 kB", 12_345_678: "12.3 MB", 3_400_000_000: "3.4 GB"} {
+		if got := byteSize(n); got != want {
+			t.Errorf("byteSize(%d) = %q, want %q", n, got, want)
+		}
+	}
+}

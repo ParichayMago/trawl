@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 )
 
 // fileHeader starts an index file, ahead of the index itself, so that the
@@ -34,32 +35,14 @@ func (idx *Index) Save(path string) error {
 	if err := gob.NewEncoder(&body).Encode(idx); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".trawl-index-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	w := bufio.NewWriter(tmp)
 	h := fileHeader{Version: formatVersion, Roots: idx.Roots, Size: int64(body.Len()), Sum: crc32.ChecksumIEEE(body.Bytes())}
-	if err := gob.NewEncoder(w).Encode(&h); err != nil {
-		tmp.Close()
+	return writeAtomically(path, func(w io.Writer) error {
+		if err := gob.NewEncoder(w).Encode(&h); err != nil {
+			return err
+		}
+		_, err := w.Write(body.Bytes())
 		return err
-	}
-	if _, err := w.Write(body.Bytes()); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := w.Flush(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	})
 }
 
 // ErrNoIndex is returned by Load when no index file exists yet.
@@ -145,7 +128,93 @@ func Load(path string) (*Index, error) {
 	if !slices.Equal(idx.Roots, h.Roots) {
 		return nil, damaged(errors.New("header names other folders"))
 	}
+	idx.loadCheckTimes(path)
 	return &idx, nil
+}
+
+// checkTimes is what SaveCheckTimes writes beside an index file: when each
+// folder was last caught up with.
+type checkTimes struct {
+	Roots   []string
+	Scanned []int64
+}
+
+func checkTimesPath(path string) string { return path + ".checked" }
+
+// SaveCheckTimes records when each folder was last caught up with, in a
+// small file beside the index file at path, so that a search that finds
+// nothing to change need not write the whole index again. Load picks the
+// times up again.
+func (idx *Index) SaveCheckTimes(path string) error {
+	return writeAtomically(checkTimesPath(path), func(w io.Writer) error {
+		return gob.NewEncoder(w).Encode(checkTimes{Roots: idx.Roots, Scanned: idx.Scanned})
+	})
+}
+
+// loadCheckTimes takes the times SaveCheckTimes recorded for the index file
+// at path where they are later than the index's own. A missing or unreadable
+// file, or one for other folders, is ignored.
+//
+// Using a later time for Scanned is safe because Update reads again every
+// note modified too close to the last scan, and any note it reads makes it
+// report a change, so the index file is saved in full instead.
+func (idx *Index) loadCheckTimes(path string) {
+	f, err := os.Open(checkTimesPath(path))
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	var c checkTimes
+	if gob.NewDecoder(bufio.NewReader(f)).Decode(&c) != nil || !slices.Equal(c.Roots, idx.Roots) || len(c.Scanned) != len(idx.Scanned) {
+		return
+	}
+	for i, t := range c.Scanned {
+		idx.Scanned[i] = max(idx.Scanned[i], t)
+	}
+}
+
+// writeAtomically replaces the file at path with what write writes,
+// creating parent directories as needed, so that a failed run never leaves
+// a broken file.
+func writeAtomically(path string, write func(io.Writer) error) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".trawl-index-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	w := bufio.NewWriter(tmp)
+	if err := write(w); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := w.Flush(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// CaughtUp returns when the folder Roots[root] was last caught up with by
+// Build or Update.
+func (idx *Index) CaughtUp(root int) time.Time {
+	return time.Unix(0, idx.Scanned[root])
+}
+
+// Notes returns how many notes the index holds from the folder Roots[root].
+func (idx *Index) Notes(root int) int {
+	n := 0
+	for _, d := range idx.Docs {
+		if d.Root == root {
+			n++
+		}
+	}
+	return n
 }
 
 // check reports whether the index hangs together, so that a damaged one is

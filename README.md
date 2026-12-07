@@ -213,5 +213,30 @@ number are ranked with BM25.
 
 By default the index is `trawl/index.gob` inside your user cache folder
 (`$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches` on macOS).
-To put it somewhere else, pass `--index FILE` to both commands, or set
-`TRAWL_INDEX=FILE` in your environment.
+To put it somewhere else, pass `--index FILE` to every command, or set
+`TRAWL_INDEX=FILE` in your environment. Beside it is a small
+`index.gob.checked` file, where a search that finds nothing to change notes
+when it caught up, rather than writing the whole index again.
+
+## What the index covers
+
+    trawl status
+
+shows where the index file is, how big it is and when it was written, then
+each folder it covers with how many notes it holds and when a search last
+caught up with it, and the total:
+
+    Index file: /home/dee/.cache/trawl/index.gob, 14.2 MB, written 2026-12-07 14:32 (5 minutes ago)
+
+    Folder                 Notes  Last caught up
+    /home/dee/notes          520  2026-12-07 14:32 (5 minutes ago)
+    /home/dee/transcripts    120  2026-12-05 09:10 (2 days ago)
+      cannot be read now: no such file or directory; searches leave it out until it can
+
+    640 notes in 2 folders.
+
+Status doesn't catch up itself, so the counts are as of the last search; run
+any search to bring them up to date. A folder that can't be read right now
+is flagged under its line. If the index file is damaged or from an older
+version of trawl, status says so and which folders the next search will
+build it again from.
