@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"trawl/internal/index"
 )
@@ -26,7 +27,7 @@ Usage:
                                      drops the deleted ones
   trawl search [--index FILE] [-n N] [--title] [--tag TAG]...
                [--from DATE] [--to DATE] [--in FOLDER]...
-               [+|-]WORD... [+|-]"PHRASE"...
+               [--changed WHEN] [+|-]WORD... [+|-]"PHRASE"...
                                      list the notes that best match WORDs;
                                      every note listed contains each quoted
                                      PHRASE word for word and each +WORD,
@@ -39,8 +40,12 @@ Usage:
                                      --in only at notes under FOLDER, which
                                      counts from the notes folder and may
                                      use * for one folder, ** for any number;
-                                     with --tag, --from, --to or --in and no
-                                     WORDs, every such note is listed
+                                     --changed only at notes changed since
+                                     WHEN (today, 3d, 2w or a DATE), newest
+                                     first, with the time each was changed;
+                                     with --tag, --from, --to, --in or
+                                     --changed and no WORDs, every such note
+                                     is listed
 
 The index is stored in %s
 unless --index or the TRAWL_INDEX environment variable says otherwise.
@@ -233,7 +238,7 @@ func searchQuery(args []string) string {
 	return strings.Join(parts, " ")
 }
 
-const searchUsage = `usage: trawl search [--index FILE] [-n N] [--title] [--tag TAG]... [--from DATE] [--to DATE] [--in FOLDER]... [+|-]WORD... [+|-]"PHRASE"...`
+const searchUsage = `usage: trawl search [--index FILE] [-n N] [--title] [--tag TAG]... [--from DATE] [--to DATE] [--in FOLDER]... [--changed WHEN] [+|-]WORD... [+|-]"PHRASE"...`
 
 // multiFlag collects the values of a flag that may be given more than once.
 type multiFlag []string
@@ -298,6 +303,7 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 	from := fs.String("from", "", "look only at notes dated on or after `DATE` (2019, 2019-03 or 2019-03-12)")
 	to := fs.String("to", "", "look only at notes dated on or before `DATE` (2021 means to the end of 2021)")
 	fs.Var(&folders, "in", "look only at notes under `FOLDER`, relative to the notes folder; * matches any one folder and ** any number (repeat for several)")
+	changed := fs.String("changed", "", "look only at notes changed since `WHEN`: today, 3d or 2w (counting today), or a date such as 2026-12-01; newest first")
 	words, err := parseInterspersed(fs, args, unknownFlag(fs))
 	if err != nil {
 		return 2
@@ -307,8 +313,15 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "trawl: %v\n", err)
 		return 2
 	}
+	var since time.Time
+	if *changed != "" {
+		if since, err = index.ChangedSince(*changed, time.Now()); err != nil {
+			fmt.Fprintf(stderr, "trawl: --changed: %v\n", err)
+			return 2
+		}
+	}
 	query := searchQuery(words)
-	filtered := len(tags) > 0 || first != "" || last != "" || len(folders) > 0
+	filtered := len(tags) > 0 || first != "" || last != "" || len(folders) > 0 || !since.IsZero()
 	listing := filtered && !index.Searchable(query)
 	switch {
 	case listing:
@@ -361,15 +374,19 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 	if *titles || listing {
 		show = index.Title
 	}
-	results := idx.Find(query, index.Options{Titles: *titles, Tags: tags, From: first, To: last, Folders: patterns}, *limit)
+	results := idx.Find(query, index.Options{Titles: *titles, Tags: tags, From: first, To: last, Folders: patterns, Since: since}, *limit)
 	if len(results) == 0 {
 		fmt.Fprintln(stderr, "No matching notes.")
 		return 1
 	}
 	for _, r := range results {
-		// A listing has no scores to show, so it shows each note's date.
+		// Notes ordered by when they changed show that time instead of a
+		// score, and a listing, which has no scores, shows each note's date.
 		score := fmt.Sprintf("%6.2f", r.Score)
-		if listing {
+		switch {
+		case !since.IsZero():
+			score = r.Modified.Local().Format("2006-01-02 15:04")
+		case listing:
 			score = fmt.Sprintf("%-10s", r.Date)
 		}
 		line, snippet := show(r.Path)

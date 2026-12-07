@@ -149,7 +149,26 @@ starting with `.` or `..` counts from where you are instead, so
 `trawl search permafrost --in .` searches the folder you're in. As with tags
 and dates, `--in` with no search words lists every note in the folder.
 
-Each hit shows its score, the full path to the note with a line number
+To see what you worked on lately, add `--changed`. It looks only at the
+notes changed since a moment you give, whatever their date, and lists the
+most recently changed first, each with the time it was last changed:
+
+    trawl search --changed today
+    trawl search --changed 7d
+    trawl search --changed 7d permafrost
+    trawl search --changed 2w --in 2019/interviews
+
+`today` means since midnight; `3d` the last three days and `2w` the last two
+weeks, both counting today, so `1d` is the same as `today`; and a year,
+month or day such as `2026-12-01` means since the start of it. With no
+search words every such note is listed, with its title line. Search words
+narrow the list down and show the best matching line instead; a note with
+more of your different words and phrases still comes before one with fewer,
+but among notes with the same number the most recently changed comes first.
+`--changed` combines with `--tag`, `--from`, `--to` and `--in`.
+
+Each hit shows its score (with `--changed`, when it was changed), the full
+path to the note with a line number
 (`path:412`, which most editors and terminals can jump to), and that line.
 The line shown is the one containing the most of your quoted phrases, then the
 most of your different search words and phrases; if several tie, the earliest

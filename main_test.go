@@ -628,3 +628,60 @@ func TestSearchDatesNoteByYearFolderAfterAnEdit(t *testing.T) {
 		t.Errorf("listing = %q, want it to start with %q", out.String(), want)
 	}
 }
+
+func TestSearchChanged(t *testing.T) {
+	notes := t.TempDir()
+	now := time.Now()
+	recent := now.Add(-10 * time.Minute)
+	if recent.Day() != now.Day() {
+		recent = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	}
+	notesByAge := map[string]time.Time{
+		"2017/interviews/cat-labs.md": recent,
+		"2024/plan.md":                now.AddDate(0, 0, -3),
+		"2024/garden.md":              now.AddDate(0, 0, -20),
+	}
+	bodies := map[string]string{
+		"2017/interviews/cat-labs.md": "# Cat labs\nSchrödinger and the box.\n",
+		"2024/plan.md":                "# Plan\nBuy a box for the cat.\n",
+		"2024/garden.md":              "# Garden\nA box for seeds.\n",
+	}
+	for name, when := range notesByAge {
+		p := filepath.Join(notes, filepath.FromSlash(name))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(bodies[name]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		os.Chtimes(p, when, when)
+	}
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+	at := func(name string) string {
+		return notesByAge[name].Local().Format("2006-01-02 15:04") + "  " + filepath.Join(notes, filepath.FromSlash(name))
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--changed", "7d"}, at("2017/interviews/cat-labs.md") + ":1\n        # Cat labs\n" + at("2024/plan.md") + ":1\n        # Plan\n"},
+		{[]string{"--changed", "1w", "box"}, at("2017/interviews/cat-labs.md") + ":2\n        Schrödinger and the box.\n" + at("2024/plan.md") + ":2\n        Buy a box for the cat.\n"},
+		{[]string{"--changed", "30d", "box", "-n", "2"}, at("2017/interviews/cat-labs.md") + ":2\n        Schrödinger and the box.\n" + at("2024/plan.md") + ":2\n        Buy a box for the cat.\n"},
+		{[]string{"--changed", "30d", "box", "seeds"}, at("2024/garden.md") + ":2\n        A box for seeds.\n" + at("2017/interviews/cat-labs.md") + ":2\n        Schrödinger and the box.\n" + at("2024/plan.md") + ":2\n        Buy a box for the cat.\n"},
+		{[]string{"--changed", "today", "--from", "2017", "--to", "2017"}, at("2017/interviews/cat-labs.md") + ":1\n        # Cat labs\n"},
+	} {
+		out.Reset()
+		errOut.Reset()
+		if code := run(append([]string{"search", "--index", indexFile}, c.args...), &out, &errOut); code != 0 || out.String() != c.want {
+			t.Errorf("search %q: exit %d, stderr %q\n got %q\nwant %q", c.args, code, errOut.String(), out.String(), c.want)
+		}
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"search", "--index", indexFile, "--changed", "week"}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "--changed") {
+		t.Errorf("bad --changed: exit %d, stderr %q", code, errOut.String())
+	}
+}

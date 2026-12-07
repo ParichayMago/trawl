@@ -120,6 +120,9 @@ type Result struct {
 	Score   float64
 	Matched int    // how many different query words and phrases the note contains
 	Date    string // the note's date as YYYY-MM-DD, or YYYY or YYYY-MM if that is all that is known
+	// Modified is when the note was last changed, as of the last Build or
+	// Update.
+	Modified time.Time
 }
 
 // IsNote reports whether a file name looks like a note trawl should index.
@@ -499,6 +502,12 @@ type Options struct {
 	// relative to the notes folder, ignoring case, where a part may use the
 	// wildcards of path.Match and "**" stands for any number of folders.
 	Folders []string
+	// Since, if not zero, limits the search to notes last changed at or after
+	// it, as ChangedSince makes it, and puts the most recently changed notes
+	// first: a note containing more of the different query words and phrases
+	// still ranks above one containing fewer, but among those containing the
+	// same number the time they were changed, not BM25, decides.
+	Since time.Time
 }
 
 // Find is Search with options. When opt sets tags, dates or folders the query may be
@@ -521,6 +530,9 @@ func (idx *Index) Find(query string, opt Options, limit int) []Result {
 		if opt.From != "" && first < opt.From || opt.To != "" && last > opt.To {
 			return false
 		}
+		if !opt.Since.IsZero() && idx.Docs[doc].Modified < opt.Since.UnixNano() {
+			return false
+		}
 		for _, t := range tags {
 			if !hasTag(idx.Docs[doc].Tags, t) {
 				return false
@@ -536,8 +548,8 @@ func (idx *Index) Find(query string, opt Options, limit int) []Result {
 		}
 		return false
 	}
-	filtered := len(tags) > 0 || opt.From != "" || opt.To != "" || len(opt.Folders) > 0
-	return idx.search(query, limit, words, totalLen, length, allowed, filtered)
+	filtered := len(tags) > 0 || opt.From != "" || opt.To != "" || len(opt.Folders) > 0 || !opt.Since.IsZero()
+	return idx.search(query, limit, words, totalLen, length, allowed, filtered, !opt.Since.IsZero())
 }
 
 // HasTag reports whether any note carries tag, as Options.Tags matches it.
@@ -553,9 +565,12 @@ func (idx *Index) HasTag(tag string) bool {
 
 // search ranks the notes that allowed accepts against query using the
 // postings in words, whose documents have the lengths given by length and add
-// up to totalLen. If listAll is set and query looks for nothing, every
+// up to totalLen. If newest is set, the most recently changed notes come
+// first among those matching the same number of query terms; otherwise BM25
+// orders them, or, when query looks for nothing, the notes' dates, oldest
+// first. If listAll is set and query looks for nothing, every
 // allowed note without an excluded term is returned.
-func (idx *Index) search(query string, limit int, words map[string]*Postings, totalLen int64, length func(Doc) int, allowed func(int32) bool, listAll bool) []Result {
+func (idx *Index) search(query string, limit int, words map[string]*Postings, totalLen int64, length func(Doc) int, allowed func(int32) bool, listAll, newest bool) []Result {
 	if len(idx.Docs) == 0 {
 		return nil
 	}
@@ -618,23 +633,27 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 			continue
 		}
 		results = append(results, Result{
-			Path:    filepath.Join(idx.Root, filepath.FromSlash(idx.Docs[id].Path)),
-			Score:   s,
-			Matched: matched[id],
-			Date:    idx.Docs[id].Date,
+			Path:     filepath.Join(idx.Root, filepath.FromSlash(idx.Docs[id].Path)),
+			Score:    s,
+			Matched:  matched[id],
+			Date:     idx.Docs[id].Date,
+			Modified: time.Unix(0, idx.Docs[id].Modified),
 		})
 	}
 	sort.Slice(results, func(i, j int) bool {
-		if positive == 0 && results[i].Date != results[j].Date {
-			return results[i].Date < results[j].Date
+		a, b := results[i], results[j]
+		if a.Matched != b.Matched {
+			return a.Matched > b.Matched
 		}
-		if results[i].Matched != results[j].Matched {
-			return results[i].Matched > results[j].Matched
+		switch {
+		case newest && !a.Modified.Equal(b.Modified):
+			return a.Modified.After(b.Modified)
+		case !newest && positive == 0 && a.Date != b.Date:
+			return a.Date < b.Date
+		case a.Score != b.Score:
+			return a.Score > b.Score
 		}
-		if results[i].Score != results[j].Score {
-			return results[i].Score > results[j].Score
-		}
-		return results[i].Path < results[j].Path
+		return a.Path < b.Path
 	})
 	if limit > 0 && len(results) > limit {
 		results = results[:limit]
