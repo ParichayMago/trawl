@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -20,8 +21,8 @@ import (
 // changes, so an old index is rejected with a clear message instead of being
 // misread or silently missing words. Version 2 decodes non-UTF-8 notes;
 // version 3 records word positions for phrase search; version 4 indexes
-// titles; version 5 records tags.
-const formatVersion = 5
+// titles; version 5 records tags; version 6 records dates.
+const formatVersion = 6
 
 // BM25 parameters; these are the commonly used defaults.
 const (
@@ -42,6 +43,7 @@ type Doc struct {
 	Length      int      // number of tokens
 	TitleLength int      // number of tokens in the title
 	Tags        []string // from the front matter, normalized by normTag
+	Date        string   // YYYY-MM-DD, as noteDate finds it
 }
 
 // Postings lists the documents one word occurs in, in ascending order, and
@@ -106,7 +108,8 @@ type Index struct {
 type Result struct {
 	Path    string // absolute path to the note
 	Score   float64
-	Matched int // how many different query words and phrases the note contains
+	Matched int    // how many different query words and phrases the note contains
+	Date    string // the note's date as YYYY-MM-DD
 }
 
 // IsNote reports whether a file name looks like a note trawl should index.
@@ -210,11 +213,16 @@ func Build(root string, skipped func(Skip)) (*Index, error) {
 			skipped(Skip{Path: path, Reason: "cannot read", Files: 1, Err: err})
 			return nil
 		}
+		info, err := d.Info()
+		if err != nil {
+			skipped(Skip{Path: path, Reason: "cannot read", Files: 1, Err: err})
+			return nil
+		}
 		rel, err := filepath.Rel(absRoot, path)
 		if err != nil {
 			return err
 		}
-		idx.add(filepath.ToSlash(rel), text)
+		idx.add(filepath.ToSlash(rel), text, info.ModTime())
 		return nil
 	})
 	if err != nil {
@@ -243,11 +251,11 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-func (idx *Index) add(rel, text string) {
+func (idx *Index) add(rel, text string, modified time.Time) {
 	tokens := Tokenize(text)
 	title := Tokenize(titleText(rel, text))
 	id := int32(len(idx.Docs))
-	idx.Docs = append(idx.Docs, Doc{Path: rel, Length: len(tokens), TitleLength: len(title), Tags: noteTags(text)})
+	idx.Docs = append(idx.Docs, Doc{Path: rel, Length: len(tokens), TitleLength: len(title), Tags: noteTags(text), Date: noteDate(rel, text, modified)})
 	idx.TotalLen += int64(len(tokens))
 	idx.TitleLen += int64(len(title))
 	addPostings(idx.Words, id, tokens)
@@ -304,11 +312,16 @@ type Options struct {
 	// their front matter, ignoring case and a leading "#". A tag also matches
 	// the tags nested under it: "project" matches "project/ice".
 	Tags []string
+	// From and To, as YYYY-MM-DD, limit the search to notes dated between
+	// them, both days included; DateRange makes them from partial dates. An
+	// empty bound leaves that side open.
+	From, To string
 }
 
-// Find is Search with options. When opt.Tags is set the query may be empty,
-// or hold only words to leave out; Find then lists every note carrying the
-// tags, minus those with a left-out word, in path order with a score of 0.
+// Find is Search with options. When opt sets tags or dates the query may be
+// empty, or hold only words to leave out; Find then lists every note the
+// options allow, minus those with a left-out word, oldest first and with a
+// score of 0.
 func (idx *Index) Find(query string, opt Options, limit int) []Result {
 	words, totalLen, length := idx.Words, idx.TotalLen, func(d Doc) int { return d.Length }
 	if opt.Titles {
@@ -321,6 +334,10 @@ func (idx *Index) Find(query string, opt Options, limit int) []Result {
 		}
 	}
 	allowed := func(doc int32) bool {
+		d := idx.Docs[doc].Date
+		if opt.From != "" && d < opt.From || opt.To != "" && d > opt.To {
+			return false
+		}
 		for _, t := range tags {
 			if !hasTag(idx.Docs[doc].Tags, t) {
 				return false
@@ -328,7 +345,8 @@ func (idx *Index) Find(query string, opt Options, limit int) []Result {
 		}
 		return true
 	}
-	return idx.search(query, limit, words, totalLen, length, allowed, len(tags) > 0)
+	filtered := len(tags) > 0 || opt.From != "" || opt.To != ""
+	return idx.search(query, limit, words, totalLen, length, allowed, filtered)
 }
 
 // HasTag reports whether any note carries tag, as Options.Tags matches it.
@@ -412,9 +430,13 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 			Path:    filepath.Join(idx.Root, filepath.FromSlash(idx.Docs[id].Path)),
 			Score:   s,
 			Matched: matched[id],
+			Date:    idx.Docs[id].Date,
 		})
 	}
 	sort.Slice(results, func(i, j int) bool {
+		if positive == 0 && results[i].Date != results[j].Date {
+			return results[i].Date < results[j].Date
+		}
 		if results[i].Matched != results[j].Matched {
 			return results[i].Matched > results[j].Matched
 		}

@@ -20,14 +20,19 @@ Usage:
   trawl index [--index FILE] [--skipped] DIR
                                      build the index for the notes in DIR;
                                      --skipped lists files left out and why
-  trawl search [--index FILE] [-n N] [--title] [--tag TAG]... [+|-]WORD... [+|-]"PHRASE"...
+  trawl search [--index FILE] [-n N] [--title] [--tag TAG]...
+               [--from DATE] [--to DATE] [+|-]WORD... [+|-]"PHRASE"...
                                      list the notes that best match WORDs;
                                      every note listed contains each quoted
                                      PHRASE word for word and each +WORD,
                                      and none of the -WORDs or -PHRASEs;
                                      --title looks only at note titles;
-                                     --tag looks only at notes tagged TAG,
-                                     and with no WORDs lists all of them
+                                     --tag looks only at notes tagged TAG;
+                                     --from and --to only at notes dated
+                                     within that span (DATE is a year, month
+                                     or day: 2019, 2019-03 or 2019-03-12);
+                                     with --tag, --from or --to and no WORDs,
+                                     every such note is listed
 
 The index is stored in %s
 unless --index or the TRAWL_INDEX environment variable says otherwise.
@@ -220,7 +225,7 @@ func searchQuery(args []string) string {
 	return strings.Join(parts, " ")
 }
 
-const searchUsage = `usage: trawl search [--index FILE] [-n N] [--title] [--tag TAG]... [+|-]WORD... [+|-]"PHRASE"...`
+const searchUsage = `usage: trawl search [--index FILE] [-n N] [--title] [--tag TAG]... [--from DATE] [--to DATE] [+|-]WORD... [+|-]"PHRASE"...`
 
 // tagList collects the values of a flag that may be given more than once.
 type tagList []string
@@ -236,12 +241,20 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 	titles := fs.Bool("title", false, "look only at note titles: the front matter title, else the first heading, else the file name")
 	var tags tagList
 	fs.Var(&tags, "tag", "look only at notes tagged `TAG` in their front matter (repeat for several)")
+	from := fs.String("from", "", "look only at notes dated on or after `DATE` (2019, 2019-03 or 2019-03-12)")
+	to := fs.String("to", "", "look only at notes dated on or before `DATE` (2021 means to the end of 2021)")
 	words, err := parseInterspersed(fs, args, unknownFlag(fs))
 	if err != nil {
 		return 2
 	}
+	first, last, err := index.DateRange(*from, *to)
+	if err != nil {
+		fmt.Fprintf(stderr, "trawl: %v\n", err)
+		return 2
+	}
 	query := searchQuery(words)
-	listing := len(tags) > 0 && !index.Searchable(query)
+	filtered := len(tags) > 0 || first != "" || last != ""
+	listing := filtered && !index.Searchable(query)
 	switch {
 	case listing:
 		// Every note with the tags is wanted unless -n says otherwise.
@@ -280,16 +293,16 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 	if *titles || listing {
 		show = index.Title
 	}
-	results := idx.Find(query, index.Options{Titles: *titles, Tags: tags}, *limit)
+	results := idx.Find(query, index.Options{Titles: *titles, Tags: tags, From: first, To: last}, *limit)
 	if len(results) == 0 {
 		fmt.Fprintln(stderr, "No matching notes.")
 		return 1
 	}
 	for _, r := range results {
-		// A plain tag listing has no scores to show.
+		// A listing has no scores to show, so it shows each note's date.
 		score := fmt.Sprintf("%6.2f", r.Score)
 		if listing {
-			score = "      "
+			score = r.Date
 		}
 		line, snippet := show(r.Path)
 		if line == 0 {

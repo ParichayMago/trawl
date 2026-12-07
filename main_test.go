@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestIndexThenSearch(t *testing.T) {
@@ -257,14 +260,18 @@ func TestSearchTitlesFlag(t *testing.T) {
 func TestSearchTagFlag(t *testing.T) {
 	notes := t.TempDir()
 	for name, body := range map[string]string{
-		"a.md": "---\ntitle: Talk with Ana\ntags: [interview, glaciology]\n---\nPermafrost and roads.",
+		"a.md": "---\ntitle: Talk with Ana\ndate: 2021-05-01\ntags: [interview, glaciology]\n---\nPermafrost and roads.",
 		"b.md": "---\ntags:\n  - interview\n---\n# Bo on sea ice\nNothing frozen here.",
 		"c.md": "---\ntags: [glaciology]\n---\nPermafrost permafrost.",
-		"d.md": "---\ntags: [interview]\n---\njust text",
+		"d.md": "---\ntags: [interview]\ndate: 2019-02-03\n---\njust text",
 	} {
 		if err := os.WriteFile(filepath.Join(notes, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	mtime := time.Date(2022, 7, 8, 12, 0, 0, 0, time.Local)
+	if err := os.Chtimes(filepath.Join(notes, "b.md"), mtime, mtime); err != nil {
+		t.Fatal(err)
 	}
 	for i := 0; i < 12; i++ {
 		name := filepath.Join(notes, fmt.Sprintf("z%02d.md", i))
@@ -285,15 +292,16 @@ func TestSearchTagFlag(t *testing.T) {
 	}
 
 	code, got, stderr := search("permafrost", "--tag", "interview")
-	if code != 0 || !strings.Contains(got, "a.md:5\n") || strings.Contains(got, "c.md") {
+	if code != 0 || !strings.Contains(got, "a.md:6\n") || strings.Contains(got, "c.md") {
 		t.Errorf("permafrost --tag interview: exit %d, output %q, stderr %q; want only a.md", code, got, stderr)
 	}
 
-	// With no words, every tagged note is listed with its title line and no score.
+	// With no words, every tagged note is listed oldest first, with its date
+	// in place of a score and its title line.
 	code, got, stderr = search("--tag", "interview")
-	want := "        " + filepath.Join(notes, "a.md") + ":2\n        title: Talk with Ana\n" +
-		"        " + filepath.Join(notes, "b.md") + ":5\n        # Bo on sea ice\n" +
-		"        " + filepath.Join(notes, "d.md") + "\n"
+	want := "2019-02-03  " + filepath.Join(notes, "d.md") + "\n" +
+		"2021-05-01  " + filepath.Join(notes, "a.md") + ":2\n        title: Talk with Ana\n" +
+		"2022-07-08  " + filepath.Join(notes, "b.md") + ":5\n        # Bo on sea ice\n"
 	if code != 0 || got != want {
 		t.Errorf("--tag interview: exit %d, stderr %q, output\n%s\nwant\n%s", code, stderr, got, want)
 	}
@@ -312,5 +320,81 @@ func TestSearchTagFlag(t *testing.T) {
 	}
 	if code, _, stderr = search("--tag", "interveiw"); code != 1 || !strings.Contains(stderr, `no note is tagged "interveiw"`) {
 		t.Errorf("unknown tag: exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestSearchDateRange(t *testing.T) {
+	notes := t.TempDir()
+	for name, body := range map[string]string{
+		"2019-03-12-interview-miriam-katz-on-methane.md": "Permafrost and methane.",
+		"2019-02-28-early.md":                            "Permafrost, a little early.",
+		"renamed-2018-01-01.md":                          "---\ndate: 2021-12-31\n---\nPermafrost at year end.",
+		"late.md":                                        "---\ndate: \"2022-01-01T09:00:00Z\"\n---\nPermafrost next year.",
+		"undated.md":                                     "Permafrost with no date at all.",
+		"other.md":                                       "---\ndate: 2020-06-01\n---\nNothing relevant.",
+	} {
+		if err := os.WriteFile(filepath.Join(notes, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mtime := time.Date(2020, 4, 5, 12, 0, 0, 0, time.Local)
+	if err := os.Chtimes(filepath.Join(notes, "undated.md"), mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+	search := func(args ...string) (int, string, string) {
+		out.Reset()
+		errOut.Reset()
+		code := run(append([]string{"search", "--index", indexFile}, args...), &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
+	listed := func(got string) []string {
+		var names []string
+		for _, line := range strings.Split(got, "\n") {
+			if i := strings.Index(line, notes); i >= 0 {
+				name := filepath.Base(line[i:])
+				if j := strings.LastIndex(name, ":"); j >= 0 {
+					name = name[:j]
+				}
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		return names
+	}
+
+	code, got, stderr := search("permafrost", "--from", "2019-03", "--to", "2021")
+	want := []string{"2019-03-12-interview-miriam-katz-on-methane.md", "renamed-2018-01-01.md", "undated.md"}
+	if code != 0 || !reflect.DeepEqual(listed(got), want) {
+		t.Errorf("permafrost from 2019-03 to 2021: exit %d, stderr %q, listed %v, want %v", code, stderr, listed(got), want)
+	}
+	if _, got, _ = search("permafrost", "--to", "2019-02-28"); !reflect.DeepEqual(listed(got), []string{"2019-02-28-early.md"}) {
+		t.Errorf("--to 2019-02-28 listed %v", listed(got))
+	}
+	if _, got, _ = search("permafrost", "--from", "2022"); !reflect.DeepEqual(listed(got), []string{"late.md"}) {
+		t.Errorf("--from 2022 listed %v", listed(got))
+	}
+
+	// With no words, every note in the span is listed, oldest first.
+	code, got, _ = search("--from", "2020", "--to", "2020")
+	wantOut := "2020-04-05  " + filepath.Join(notes, "undated.md") + "\n" +
+		"2020-06-01  " + filepath.Join(notes, "other.md") + "\n"
+	if code != 0 || got != wantOut {
+		t.Errorf("listing 2020: exit %d, output\n%s\nwant\n%s", code, got, wantOut)
+	}
+
+	for _, c := range []struct{ args []string }{
+		{[]string{"x", "--from", "March 2019"}},
+		{[]string{"x", "--to", "2021-02-30"}},
+		{[]string{"x", "--from", "2019-13"}},
+		{[]string{"x", "--from", "2022", "--to", "2021"}},
+	} {
+		if code, _, stderr := search(c.args...); code != 2 || !strings.HasPrefix(stderr, "trawl: --") {
+			t.Errorf("search %q: exit %d, stderr %q; want 2 and a date error", c.args, code, stderr)
+		}
 	}
 }

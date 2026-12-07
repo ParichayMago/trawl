@@ -57,7 +57,7 @@ a line.
 
 To search only notes that carry a tag, add `--tag`; give it more than once
 to require several tags. With no search words it lists every note with the
-tag, in path order, showing each note's title line:
+tag, oldest first, showing each note's date and title line:
 
     trawl search --tag interview permafrost
     trawl search --tag interview
@@ -76,6 +76,20 @@ Case and a leading `#` don't matter, and a tag also matches the tags nested
 under it, so `--tag project` finds notes tagged `project/ice-core`. A tag
 listing shows every matching note unless you limit it with `-n`. If no note
 carries a tag at all, trawl says so, which catches typos.
+
+To search only notes from a span of time, add `--from`, `--to` or both. Each
+takes a year, a month or a day, and both ends are included, so this searches
+from 1 March 2019 to 31 December 2021:
+
+    trawl search permafrost --from 2019-03 --to 2021
+    trawl search --from 2019-03 --to 2019-03
+
+As with tags, dates and no search words list every note in the span, oldest
+first. A note's date is the `date:` line in its front matter (`2019-03-12`,
+optionally followed by a time); or, if there is none, a date at the start of
+its file name, as in `2019-03-12-interview-miriam-katz-on-methane.md` or
+`20190312 interview.md`; or, failing both, the day the file was last changed
+when `trawl index` ran.
 
 Each hit shows its score, the full path to the note with a line number
 (`path:412`, which most editors and terminals can jump to), and that line.
