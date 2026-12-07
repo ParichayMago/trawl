@@ -142,10 +142,14 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	for _, r := range results {
-		fmt.Fprintf(stdout, "%6.2f  %s\n", r.Score, r.Path)
-		if s := index.Snippet(r.Path, query, 100); s != "" {
-			fmt.Fprintf(stdout, "        %s\n", s)
+		line, snippet := index.Snippet(r.Path, query, 100)
+		if line == 0 {
+			// The note changed or vanished since indexing; there is no line to point at.
+			fmt.Fprintf(stdout, "%6.2f  %s\n", r.Score, r.Path)
+			continue
 		}
+		fmt.Fprintf(stdout, "%6.2f  %s:%d\n", r.Score, r.Path, line)
+		fmt.Fprintf(stdout, "        %s\n", snippet)
 	}
 	return 0
 }

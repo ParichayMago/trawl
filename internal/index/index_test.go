@@ -159,14 +159,27 @@ func TestSnippet(t *testing.T) {
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := Snippet(p, "tomato", 0), "We planted Tomatoes and tomato seeds."; got != want {
-		t.Errorf("Snippet = %q, want %q", got, want)
+	if n, got := Snippet(p, "tomato", 0); n != 4 || got != "We planted Tomatoes and tomato seeds." {
+		t.Errorf("Snippet = %d, %q; want line 4, the planting line", n, got)
 	}
-	if got, want := Snippet(p, "tomato", 10), "…tomato…"; got != want {
-		t.Errorf("short Snippet = %q, want %q", got, want)
+	if _, got := Snippet(p, "tomato", 10); got != "…tomato…" {
+		t.Errorf("short Snippet = %q, want %q", got, "…tomato…")
 	}
-	if got := Snippet(p, "absent", 0); got != "" {
-		t.Errorf("Snippet for absent word = %q", got)
+	if n, got := Snippet(p, "absent", 0); n != 0 || got != "" {
+		t.Errorf("Snippet for absent word = %d, %q", n, got)
+	}
+	if n, _ := Snippet(filepath.Join(t.TempDir(), "gone.md"), "tomato", 0); n != 0 {
+		t.Errorf("Snippet for missing file = line %d, want 0", n)
+	}
+}
+
+func TestSnippetLineNumberWithCRLF(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "win.txt")
+	if err := os.WriteFile(p, []byte("one\r\ntwo\r\n\r\nthe zeitgeber\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, got := Snippet(p, "zeitgeber", 0); n != 4 || got != "the zeitgeber" {
+		t.Errorf("Snippet = %d, %q; want 4, %q", n, got, "the zeitgeber")
 	}
 }
 
@@ -185,7 +198,10 @@ func TestSnippetLongLineShowsMatch(t *testing.T) {
 			if err := os.WriteFile(p, []byte("# Transcript\n"+c.line+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			got := Snippet(p, "zeitgeber", 100)
+			n, got := Snippet(p, "zeitgeber", 100)
+			if n != 2 {
+				t.Errorf("line = %d, want 2", n)
+			}
 			if !strings.Contains(strings.ToLower(got), "zeitgeber") {
 				t.Fatalf("Snippet = %q, want it to show zeitgeber", got)
 			}

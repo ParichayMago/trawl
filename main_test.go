@@ -36,7 +36,7 @@ func TestIndexThenSearch(t *testing.T) {
 		t.Fatalf("search exit %d: %s", code, errOut.String())
 	}
 	got := out.String()
-	if !strings.Contains(got, filepath.Join(notes, "2013", "trip.md")) || strings.Contains(got, "ideas.txt") {
+	if !strings.Contains(got, filepath.Join(notes, "2013", "trip.md")+":1\n") || strings.Contains(got, "ideas.txt") {
 		t.Errorf("search output = %q, want only trip.md", got)
 	}
 	if !strings.Contains(got, "Trip to Lisbon. Lisbon was sunny.") {

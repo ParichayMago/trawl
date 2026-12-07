@@ -256,14 +256,15 @@ func Load(path string) (*Index, error) {
 	return &idx, nil
 }
 
-// Snippet returns the first line of the file at path that contains one of the
-// query words. A line longer than width runes is cut to a window around the
-// first matching word, with "…" marking each side that was cut. It returns
-// "" if the file cannot be read or no line matches.
-func Snippet(path, query string, width int) string {
+// Snippet finds the first line of the file at path that contains one of the
+// query words and returns its 1-based line number and text. A line longer
+// than width runes is cut to a window around the first matching word, with
+// "…" marking each side that was cut. It returns 0 and "" if the file cannot
+// be read or no line matches.
+func Snippet(path, query string, width int) (int, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return ""
+		return 0, ""
 	}
 	want := make(map[string]bool)
 	for _, t := range Tokenize(query) {
@@ -271,15 +272,15 @@ func Snippet(path, query string, width int) string {
 	}
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 0, 64*1024), len(data)+1)
-	for sc.Scan() {
+	for n := 1; sc.Scan(); n++ {
 		line := []rune(strings.TrimSpace(sc.Text()))
 		for _, span := range tokenSpans(line) {
 			if want[strings.ToLower(string(line[span[0]:span[1]]))] {
-				return excerpt(line, span[0], span[1], width)
+				return n, excerpt(line, span[0], span[1], width)
 			}
 		}
 	}
-	return ""
+	return 0, ""
 }
 
 // tokenSpans returns the [start, end) rune offsets of the tokens in line,
