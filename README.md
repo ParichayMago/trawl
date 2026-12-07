@@ -27,6 +27,22 @@ matter, so `"ice core"` also finds "ice-core", or "ice" ending one line and
 "core" starting the next. For the same reason a search for `e-mail` finds
 "e-mail" and "e mail" but not notes that merely contain "e" and "mail".
 
+To insist on a word, put `+` in front of it; to leave out every note that
+mentions a word, put `-` in front of it. This lists only notes with both
+permafrost and roads, minus any that mention methane:
+
+    trawl search +permafrost +roads -methane
+
+Unmarked words are optional: they decide the order but don't rule anything
+out, so `trawl search +roads permafrost -methane` lists every note with roads
+and without methane, those also mentioning permafrost first. Phrases take the
+marks too: `-"ice core"` leaves out notes with that phrase but not ones that
+merely contain "ice" and "core" apart. A quoted phrase is already required, so
+`+"ice core"` is the same as `"ice core"`. A search needs at least one word or
+phrase to look for besides the ones it leaves out. To leave out a word that is
+also one of the search flags, such as `n` or `index`, write it after `--`:
+`trawl search roads -- -n`.
+
 Each hit shows its score, the full path to the note with a line number
 (`path:412`, which most editors and terminals can jump to), and that line.
 The line shown is the one containing the most of your quoted phrases, then the

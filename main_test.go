@@ -157,3 +157,66 @@ func TestSearchQuotedPhrase(t *testing.T) {
 		t.Errorf("unquoted search output = %q, want both notes", got)
 	}
 }
+
+func TestSearchRequiredAndExcludedWords(t *testing.T) {
+	notes := t.TempDir()
+	for name, body := range map[string]string{
+		"both.md":    "Roads buckle where the permafrost thaws.",
+		"methane.md": "Permafrost thaw releases methane and cracks roads.",
+		"frost.md":   "Permafrost only.",
+		"icecore.md": "Permafrost roads near the ice core site.",
+	} {
+		if err := os.WriteFile(filepath.Join(notes, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+
+	search := func(args ...string) (int, string, string) {
+		out.Reset()
+		errOut.Reset()
+		code := run(append([]string{"search", "--index", indexFile}, args...), &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
+	has := func(got string, names ...string) bool {
+		n := 0
+		for _, name := range []string{"both.md", "methane.md", "frost.md", "icecore.md"} {
+			if strings.Contains(got, name) {
+				n++
+			}
+		}
+		for _, name := range names {
+			if !strings.Contains(got, name) {
+				return false
+			}
+		}
+		return n == len(names)
+	}
+
+	// -methane comes between flags, so it must not be taken for one; the
+	// shell hands -"ice core" over as "-ice core".
+	for _, c := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"+permafrost", "-n", "5", "+roads", "-methane"}, []string{"both.md", "icecore.md"}},
+		{[]string{"+permafrost", "+roads", "-ice core"}, []string{"both.md", "methane.md"}},
+		{[]string{"permafrost", "-roads"}, []string{"frost.md"}},
+	} {
+		code, got, stderr := search(c.args...)
+		if code != 0 || !has(got, c.want...) {
+			t.Errorf("search %q: exit %d, output %q, stderr %q; want only %v", c.args, code, got, stderr, c.want)
+		}
+	}
+
+	if code, _, stderr := search("-methane"); code != 2 || !strings.Contains(stderr, "not only ones to leave out") {
+		t.Errorf("search -methane: exit %d, stderr %q; want 2 and an explanation", code, stderr)
+	}
+	if code, _, _ := search("-h"); code != 2 {
+		t.Errorf("search -h: exit %d, want 2 with flag help", code)
+	}
+}

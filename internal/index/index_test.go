@@ -455,3 +455,83 @@ func TestSnippetShowsPhrase(t *testing.T) {
 		t.Errorf("Snippet for a phrase across lines = line %d, want 3, where it starts", n)
 	}
 }
+
+func TestParseQuerySigns(t *testing.T) {
+	got := parseQuery(`+Permafrost roads -methane -"ice core" +e-mail - + permafrost -methane`)
+	want := []term{
+		{words: []string{"permafrost"}, required: true},
+		{words: []string{"roads"}},
+		{words: []string{"methane"}, excluded: true},
+		{words: []string{"ice", "core"}, excluded: true},
+		{words: []string{"e", "mail"}, required: true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseQuery = %+v, want %+v", got, want)
+	}
+	if Searchable("-methane -\"ice core\"") || !Searchable("-methane roads") {
+		t.Error("Searchable should need at least one term that isn't ruled out")
+	}
+}
+
+func TestSearchRequiredAndExcluded(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"both.md":     "Roads buckle where the permafrost thaws.",
+		"methane.md":  "Permafrost thaw releases methane and cracks roads.",
+		"frost.md":    "Permafrost permafrost permafrost.",
+		"roads.md":    "Roads, roads, roads.",
+		"icecore.md":  "Permafrost roads near the ice core site.",
+		"iceapart.md": "Permafrost roads; ice on one, core samples on the other.",
+	})
+	idx, err := Build(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(q string) []string {
+		var out []string
+		for _, r := range idx.Search(q, 0) {
+			out = append(out, filepath.Base(r.Path))
+		}
+		sort.Strings(out)
+		return out
+	}
+	for q, want := range map[string][]string{
+		"permafrost roads":                     {"both.md", "frost.md", "iceapart.md", "icecore.md", "methane.md", "roads.md"},
+		"+permafrost +roads":                   {"both.md", "iceapart.md", "icecore.md", "methane.md"},
+		"+permafrost +roads -methane":          {"both.md", "iceapart.md", "icecore.md"},
+		`+permafrost +roads -"ice core"`:       {"both.md", "iceapart.md", "methane.md"},
+		"permafrost -roads":                    {"frost.md"},
+		"+roads -permafrost":                   {"roads.md"},
+		"+permafrost +roads -methane -thaws":   {"iceapart.md", "icecore.md"},
+		"+permafrost +glacier":                 nil,
+		"-methane":                             nil,
+		"+permafrost +roads -methane -methane": {"both.md", "iceapart.md", "icecore.md"},
+	} {
+		if got := names(q); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v, want %v", q, got, want)
+		}
+	}
+
+	// Loose words still rank notes that have them above those that don't.
+	got := idx.Search("+roads permafrost -methane", 0)
+	if len(got) != 4 || filepath.Base(got[3].Path) != "roads.md" || got[3].Matched != 1 {
+		t.Errorf("+roads permafrost -methane = %v, want roads.md last of 4", got)
+	}
+}
+
+func TestSnippetIgnoresExcludedWords(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "n.md")
+	body := "Permafrost and roads and methane.\nJust roads here.\n"
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := Snippet(p, "roads -methane", 0); n != 1 {
+		t.Errorf("Snippet = line %d, want 1, the first line with roads", n)
+	}
+	if n, _ := Snippet(p, "permafrost +roads", 0); n != 1 {
+		t.Errorf("Snippet with +roads = line %d, want 1", n)
+	}
+	if n, _ := Snippet(p, "-roads", 0); n != 0 {
+		t.Errorf("Snippet for only an excluded word = line %d, want 0", n)
+	}
+}

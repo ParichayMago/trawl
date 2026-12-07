@@ -265,8 +265,9 @@ func (idx *Index) add(rel, text string) {
 
 // Search ranks notes against query using BM25 and returns at most limit
 // results, best first. Words in double quotes form a phrase, which matches
-// only where its words stand next to each other, and only notes containing
-// every phrase are returned. A note that contains more of the different
+// only where its words stand next to each other. Only notes containing every
+// phrase and every word marked with "+", and none of the words or phrases
+// marked with "-", are returned. A note that contains more of the different
 // query words and phrases always ranks above one that contains fewer; BM25
 // orders notes that contain the same number. A limit of zero or less returns
 // all hits.
@@ -285,7 +286,14 @@ func (idx *Index) Search(query string, limit int) []Result {
 	scores := make(map[int32]float64)
 	matched := make(map[int32]int)
 	requiredMatched := make(map[int32]int)
+	excluded := make(map[int32]bool)
 	for _, t := range terms {
+		if t.excluded {
+			for doc := range idx.occurrences(t.words) {
+				excluded[doc] = true
+			}
+			continue
+		}
 		if t.required {
 			required++
 		}
@@ -311,7 +319,7 @@ func (idx *Index) Search(query string, limit int) []Result {
 
 	results := make([]Result, 0, len(scores))
 	for id, s := range scores {
-		if requiredMatched[id] < required {
+		if requiredMatched[id] < required || excluded[id] {
 			continue
 		}
 		results = append(results, Result{
@@ -440,20 +448,26 @@ func Load(path string) (*Index, error) {
 	return &idx, nil
 }
 
-// Snippet finds the line of the file at path that contains the most
-// quoted phrases, then the most different query words and phrases overall,
-// preferring the earliest such line, and returns its 1-based line number and
-// text. A phrase that runs onto the next line counts for the line where it
-// starts. A line longer than width runes is
-// cut to a window starting near the first match and stretching to take in as
-// many later matches as fit, with "…" marking each side that was cut. It
-// returns 0 and "" if the file cannot be read or no line matches.
+// Snippet finds the line of the file at path that contains the most quoted
+// phrases and +words, then the most different query words and phrases
+// overall, preferring the earliest such line, and returns its 1-based line
+// number and text. Words and phrases marked with "-" are ignored. A phrase
+// that runs onto the next line counts for the line where it starts. A line
+// longer than width runes is cut to a window starting near the first match
+// and stretching to take in as many later matches as fit, with "…" marking
+// each side that was cut. It returns 0 and "" if the file cannot be read or
+// no line matches.
 func Snippet(path, query string, width int) (int, string) {
 	text, err := readNote(path)
 	if err != nil {
 		return 0, ""
 	}
-	terms := parseQuery(query)
+	var terms []term
+	for _, t := range parseQuery(query) {
+		if !t.excluded {
+			terms = append(terms, t)
+		}
+	}
 	if len(terms) == 0 {
 		return 0, ""
 	}
@@ -504,9 +518,9 @@ func Snippet(path, query string, width int) (int, string) {
 		}
 	}
 
-	// Phrases decide which notes match at all, so a line holding more of
-	// them wins before the count of all terms is compared.
-	phrases := func(l int) int {
+	// Required terms decide which notes match at all, so a line holding more
+	// of them wins before the count of all terms is compared.
+	requiredOn := func(l int) int {
 		n := 0
 		for ti := range found[l] {
 			if terms[ti].required {
@@ -520,8 +534,8 @@ func Snippet(path, query string, width int) (int, string) {
 		if len(found[l]) == 0 {
 			continue
 		}
-		if best < 0 || phrases(l) > phrases(best) ||
-			phrases(l) == phrases(best) && len(found[l]) > len(found[best]) {
+		if best < 0 || requiredOn(l) > requiredOn(best) ||
+			requiredOn(l) == requiredOn(best) && len(found[l]) > len(found[best]) {
 			best = l
 		}
 	}

@@ -20,10 +20,11 @@ Usage:
   trawl index [--index FILE] [--skipped] DIR
                                      build the index for the notes in DIR;
                                      --skipped lists files left out and why
-  trawl search [--index FILE] [-n N] WORD... | "PHRASE"...
+  trawl search [--index FILE] [-n N] [+|-]WORD... [+|-]"PHRASE"...
                                      list the notes that best match WORDs;
-                                     only notes containing each quoted
-                                     PHRASE word for word are listed
+                                     every note listed contains each quoted
+                                     PHRASE word for word and each +WORD,
+                                     and none of the -WORDs or -PHRASEs
 
 The index is stored in %s
 unless --index or the TRAWL_INDEX environment variable says otherwise.
@@ -67,23 +68,55 @@ func defaultIndexPath() string {
 }
 
 // parseInterspersed lets flags appear before, between or after positional
-// arguments, e.g. "trawl search tax -n 5". Everything after "--" is positional.
-func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
+// arguments, e.g. "trawl search tax -n 5". Everything after "--" is
+// positional, and so is any argument before it that isWord, if non-nil,
+// accepts even though it starts with "-".
+func parseInterspersed(fs *flag.FlagSet, args []string, isWord func(string) bool) ([]string, error) {
 	var positional []string
 	for {
-		if err := fs.Parse(args); err != nil {
-			return nil, err
+		cut := len(args)
+		for i, a := range args {
+			if a == "--" || isWord == nil {
+				break
+			}
+			if isWord(a) {
+				cut = i
+				break
+			}
 		}
-		rest := fs.Args()
-		consumed := len(args) - len(rest)
-		if consumed > 0 && args[consumed-1] == "--" {
-			return append(positional, rest...), nil
+		rest := args[:cut]
+		for {
+			if err := fs.Parse(rest); err != nil {
+				return nil, err
+			}
+			left := fs.Args()
+			consumed := len(rest) - len(left)
+			if consumed > 0 && rest[consumed-1] == "--" {
+				return append(positional, left...), nil
+			}
+			if len(left) == 0 {
+				break
+			}
+			positional = append(positional, left[0])
+			rest = left[1:]
 		}
-		if len(rest) == 0 {
+		if cut == len(args) {
 			return positional, nil
 		}
-		positional = append(positional, rest[0])
-		args = rest[1:]
+		positional = append(positional, args[cut])
+		args = args[cut+1:]
+	}
+}
+
+// unknownFlag reports whether arg looks like a single-dash flag that fs
+// doesn't define, such as -methane, which search takes as a word to rule out.
+func unknownFlag(fs *flag.FlagSet) func(string) bool {
+	return func(arg string) bool {
+		if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' {
+			return false
+		}
+		name, _, _ := strings.Cut(arg[1:], "=")
+		return fs.Lookup(name) == nil && name != "h" && name != "help"
 	}
 }
 
@@ -92,7 +125,7 @@ func runIndex(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	indexPath := fs.String("index", defaultIndexPath(), "index `file` to write")
 	listSkipped := fs.Bool("skipped", false, "list every file left out of the index and why")
-	dirs, err := parseInterspersed(fs, args)
+	dirs, err := parseInterspersed(fs, args, nil)
 	if err != nil {
 		return 2
 	}
@@ -166,31 +199,43 @@ func plural(n int, one, many string) string {
 
 // searchQuery joins the search arguments into one query. The shell removes
 // the quotes from `trawl search "ice core"` but passes the words as a single
-// argument, so an argument holding several words becomes a quoted phrase.
+// argument, so an argument holding several words becomes a quoted phrase,
+// keeping any leading "+" or "-": -"ice core" reaches trawl as "-ice core".
 // Quotes that reach trawl, as in '"ice core" greenland', are kept as typed.
 func searchQuery(args []string) string {
 	parts := make([]string, len(args))
 	for i, a := range args {
-		if !strings.Contains(a, `"`) && len(index.Tokenize(a)) > 1 {
-			a = `"` + a + `"`
+		sign, rest := "", a
+		if strings.HasPrefix(a, "+") || strings.HasPrefix(a, "-") {
+			sign, rest = a[:1], a[1:]
+		}
+		if !strings.Contains(rest, `"`) && len(index.Tokenize(rest)) > 1 {
+			a = sign + `"` + rest + `"`
 		}
 		parts[i] = a
 	}
 	return strings.Join(parts, " ")
 }
 
+const searchUsage = `usage: trawl search [--index FILE] [-n N] [+|-]WORD... [+|-]"PHRASE"...`
+
 func runSearch(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trawl search", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	indexPath := fs.String("index", defaultIndexPath(), "index `file` to read")
 	limit := fs.Int("n", 10, "show at most `N` notes (0 for all)")
-	words, err := parseInterspersed(fs, args)
+	words, err := parseInterspersed(fs, args, unknownFlag(fs))
 	if err != nil {
 		return 2
 	}
 	query := searchQuery(words)
 	if len(index.Tokenize(query)) == 0 {
-		fmt.Fprintln(stderr, `usage: trawl search [--index FILE] [-n N] WORD... | "PHRASE"...`)
+		fmt.Fprintln(stderr, searchUsage)
+		return 2
+	}
+	if !index.Searchable(query) {
+		fmt.Fprintln(stderr, "trawl: give at least one word or phrase to look for, not only ones to leave out")
+		fmt.Fprintln(stderr, searchUsage)
 		return 2
 	}
 
