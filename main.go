@@ -20,12 +20,14 @@ Usage:
   trawl index [--index FILE] [--skipped] DIR
                                      build the index for the notes in DIR;
                                      --skipped lists files left out and why
-  trawl search [--index FILE] [-n N] [--title] [+|-]WORD... [+|-]"PHRASE"...
+  trawl search [--index FILE] [-n N] [--title] [--tag TAG]... [+|-]WORD... [+|-]"PHRASE"...
                                      list the notes that best match WORDs;
                                      every note listed contains each quoted
                                      PHRASE word for word and each +WORD,
                                      and none of the -WORDs or -PHRASEs;
-                                     --title looks only at note titles
+                                     --title looks only at note titles;
+                                     --tag looks only at notes tagged TAG,
+                                     and with no WORDs lists all of them
 
 The index is stored in %s
 unless --index or the TRAWL_INDEX environment variable says otherwise.
@@ -218,7 +220,13 @@ func searchQuery(args []string) string {
 	return strings.Join(parts, " ")
 }
 
-const searchUsage = `usage: trawl search [--index FILE] [-n N] [--title] [+|-]WORD... [+|-]"PHRASE"...`
+const searchUsage = `usage: trawl search [--index FILE] [-n N] [--title] [--tag TAG]... [+|-]WORD... [+|-]"PHRASE"...`
+
+// tagList collects the values of a flag that may be given more than once.
+type tagList []string
+
+func (t *tagList) String() string     { return strings.Join(*t, ",") }
+func (t *tagList) Set(v string) error { *t = append(*t, v); return nil }
 
 func runSearch(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trawl search", flag.ContinueOnError)
@@ -226,16 +234,26 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 	indexPath := fs.String("index", defaultIndexPath(), "index `file` to read")
 	limit := fs.Int("n", 10, "show at most `N` notes (0 for all)")
 	titles := fs.Bool("title", false, "look only at note titles: the front matter title, else the first heading, else the file name")
+	var tags tagList
+	fs.Var(&tags, "tag", "look only at notes tagged `TAG` in their front matter (repeat for several)")
 	words, err := parseInterspersed(fs, args, unknownFlag(fs))
 	if err != nil {
 		return 2
 	}
 	query := searchQuery(words)
-	if len(index.Tokenize(query)) == 0 {
+	listing := len(tags) > 0 && !index.Searchable(query)
+	switch {
+	case listing:
+		// Every note with the tags is wanted unless -n says otherwise.
+		limitSet := false
+		fs.Visit(func(f *flag.Flag) { limitSet = limitSet || f.Name == "n" })
+		if !limitSet {
+			*limit = 0
+		}
+	case len(index.Tokenize(query)) == 0:
 		fmt.Fprintln(stderr, searchUsage)
 		return 2
-	}
-	if !index.Searchable(query) {
+	case !index.Searchable(query):
 		fmt.Fprintln(stderr, "trawl: give at least one word or phrase to look for, not only ones to leave out")
 		fmt.Fprintln(stderr, searchUsage)
 		return 2
@@ -251,24 +269,36 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	search, show := idx.Search, func(path string) (int, string) { return index.Snippet(path, query, 100) }
-	if *titles {
-		search, show = idx.SearchTitles, index.Title
+	for _, t := range tags {
+		if !idx.HasTag(t) {
+			fmt.Fprintf(stderr, "trawl: no note is tagged %q\n", t)
+			return 1
+		}
 	}
-	results := search(query, *limit)
+
+	show := func(path string) (int, string) { return index.Snippet(path, query, 100) }
+	if *titles || listing {
+		show = index.Title
+	}
+	results := idx.Find(query, index.Options{Titles: *titles, Tags: tags}, *limit)
 	if len(results) == 0 {
 		fmt.Fprintln(stderr, "No matching notes.")
 		return 1
 	}
 	for _, r := range results {
+		// A plain tag listing has no scores to show.
+		score := fmt.Sprintf("%6.2f", r.Score)
+		if listing {
+			score = "      "
+		}
 		line, snippet := show(r.Path)
 		if line == 0 {
 			// The note changed or vanished since indexing, or its title is
 			// its file name; there is no line to point at.
-			fmt.Fprintf(stdout, "%6.2f  %s\n", r.Score, r.Path)
+			fmt.Fprintf(stdout, "%s  %s\n", score, r.Path)
 			continue
 		}
-		fmt.Fprintf(stdout, "%6.2f  %s:%d\n", r.Score, r.Path, line)
+		fmt.Fprintf(stdout, "%s  %s:%d\n", score, r.Path, line)
 		fmt.Fprintf(stdout, "        %s\n", snippet)
 	}
 	return 0

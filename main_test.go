@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -250,5 +251,66 @@ func TestSearchTitlesFlag(t *testing.T) {
 	}
 	if !strings.Contains(got, filepath.Join(notes, "Ice core list.md")+"\n") {
 		t.Errorf("title search should list Ice core list.md by its file name:\n%s", got)
+	}
+}
+
+func TestSearchTagFlag(t *testing.T) {
+	notes := t.TempDir()
+	for name, body := range map[string]string{
+		"a.md": "---\ntitle: Talk with Ana\ntags: [interview, glaciology]\n---\nPermafrost and roads.",
+		"b.md": "---\ntags:\n  - interview\n---\n# Bo on sea ice\nNothing frozen here.",
+		"c.md": "---\ntags: [glaciology]\n---\nPermafrost permafrost.",
+		"d.md": "---\ntags: [interview]\n---\njust text",
+	} {
+		if err := os.WriteFile(filepath.Join(notes, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 12; i++ {
+		name := filepath.Join(notes, fmt.Sprintf("z%02d.md", i))
+		if err := os.WriteFile(name, []byte("---\ntags: [bulk]\n---\nfiller"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+	search := func(args ...string) (int, string, string) {
+		out.Reset()
+		errOut.Reset()
+		code := run(append([]string{"search", "--index", indexFile}, args...), &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
+
+	code, got, stderr := search("permafrost", "--tag", "interview")
+	if code != 0 || !strings.Contains(got, "a.md:5\n") || strings.Contains(got, "c.md") {
+		t.Errorf("permafrost --tag interview: exit %d, output %q, stderr %q; want only a.md", code, got, stderr)
+	}
+
+	// With no words, every tagged note is listed with its title line and no score.
+	code, got, stderr = search("--tag", "interview")
+	want := "        " + filepath.Join(notes, "a.md") + ":2\n        title: Talk with Ana\n" +
+		"        " + filepath.Join(notes, "b.md") + ":5\n        # Bo on sea ice\n" +
+		"        " + filepath.Join(notes, "d.md") + "\n"
+	if code != 0 || got != want {
+		t.Errorf("--tag interview: exit %d, stderr %q, output\n%s\nwant\n%s", code, stderr, got, want)
+	}
+
+	if _, got, _ = search("--tag", "bulk"); strings.Count(got, ".md") != 12 {
+		t.Errorf("--tag bulk listed %d notes, want all 12 despite the default -n", strings.Count(got, ".md"))
+	}
+	if _, got, _ = search("--tag", "bulk", "-n", "3"); strings.Count(got, ".md") != 3 {
+		t.Errorf("--tag bulk -n 3 listed %d notes, want 3", strings.Count(got, ".md"))
+	}
+	if code, got, _ = search("--tag", "interview", "--tag", "glaciology"); code != 0 || strings.Count(got, ".md") != 1 {
+		t.Errorf("two tags: exit %d, output %q; want only a.md", code, got)
+	}
+	if code, got, _ = search("--tag", "interview", "-frozen"); code != 0 || strings.Contains(got, "b.md") || strings.Count(got, ".md") != 2 {
+		t.Errorf("--tag interview -frozen: exit %d, output %q; want a.md and d.md", code, got)
+	}
+	if code, _, stderr = search("--tag", "interveiw"); code != 1 || !strings.Contains(stderr, `no note is tagged "interveiw"`) {
+		t.Errorf("unknown tag: exit %d, stderr %q", code, stderr)
 	}
 }

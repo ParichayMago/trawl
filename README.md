@@ -55,6 +55,28 @@ code blocks), or, failing both, its file name without the extension. Title
 hits show the title line; notes found by their file name are listed without
 a line.
 
+To search only notes that carry a tag, add `--tag`; give it more than once
+to require several tags. With no search words it lists every note with the
+tag, in path order, showing each note's title line:
+
+    trawl search --tag interview permafrost
+    trawl search --tag interview
+    trawl search --tag interview --tag glaciology -methane
+
+Tags are read from the same front matter block as the title, written inline
+or one per line:
+
+    tags: [glaciology, interview]
+
+    tags:
+      - glaciology
+      - interview
+
+Case and a leading `#` don't matter, and a tag also matches the tags nested
+under it, so `--tag project` finds notes tagged `project/ice-core`. A tag
+listing shows every matching note unless you limit it with `-n`. If no note
+carries a tag at all, trawl says so, which catches typos.
+
 Each hit shows its score, the full path to the note with a line number
 (`path:412`, which most editors and terminals can jump to), and that line.
 The line shown is the one containing the most of your quoted phrases, then the

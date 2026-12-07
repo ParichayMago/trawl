@@ -20,8 +20,8 @@ import (
 // changes, so an old index is rejected with a clear message instead of being
 // misread or silently missing words. Version 2 decodes non-UTF-8 notes;
 // version 3 records word positions for phrase search; version 4 indexes
-// titles.
-const formatVersion = 4
+// titles; version 5 records tags.
+const formatVersion = 5
 
 // BM25 parameters; these are the commonly used defaults.
 const (
@@ -38,9 +38,10 @@ var noteExtensions = map[string]bool{
 
 // Doc is one indexed note.
 type Doc struct {
-	Path        string // relative to Index.Root, slash-separated
-	Length      int    // number of tokens
-	TitleLength int    // number of tokens in the title
+	Path        string   // relative to Index.Root, slash-separated
+	Length      int      // number of tokens
+	TitleLength int      // number of tokens in the title
+	Tags        []string // from the front matter, normalized by normTag
 }
 
 // Postings lists the documents one word occurs in, in ascending order, and
@@ -246,7 +247,7 @@ func (idx *Index) add(rel, text string) {
 	tokens := Tokenize(text)
 	title := Tokenize(titleText(rel, text))
 	id := int32(len(idx.Docs))
-	idx.Docs = append(idx.Docs, Doc{Path: rel, Length: len(tokens), TitleLength: len(title)})
+	idx.Docs = append(idx.Docs, Doc{Path: rel, Length: len(tokens), TitleLength: len(title), Tags: noteTags(text)})
 	idx.TotalLen += int64(len(tokens))
 	idx.TitleLen += int64(len(title))
 	addPostings(idx.Words, id, tokens)
@@ -285,19 +286,67 @@ func addPostings(words map[string]*Postings, id int32, tokens []string) {
 // orders notes that contain the same number. A limit of zero or less returns
 // all hits.
 func (idx *Index) Search(query string, limit int) []Result {
-	return idx.search(query, limit, idx.Words, idx.TotalLen, func(d Doc) int { return d.Length })
+	return idx.Find(query, Options{}, limit)
 }
 
 // SearchTitles is like Search but looks only at the notes' titles. A note's
 // title is the title field of the front matter block at its top, or else its
 // first Markdown heading, or else its file name without the extension.
 func (idx *Index) SearchTitles(query string, limit int) []Result {
-	return idx.search(query, limit, idx.TitleWords, idx.TitleLen, func(d Doc) int { return d.TitleLength })
+	return idx.Find(query, Options{Titles: true}, limit)
 }
 
-// search ranks notes against query using the postings in words, whose
-// documents have the lengths given by length and add up to totalLen.
-func (idx *Index) search(query string, limit int, words map[string]*Postings, totalLen int64, length func(Doc) int) []Result {
+// Options narrow down a search.
+type Options struct {
+	// Titles limits matching to the notes' titles, as SearchTitles does.
+	Titles bool
+	// Tags limits the search to notes carrying every one of these tags in
+	// their front matter, ignoring case and a leading "#". A tag also matches
+	// the tags nested under it: "project" matches "project/ice".
+	Tags []string
+}
+
+// Find is Search with options. When opt.Tags is set the query may be empty,
+// or hold only words to leave out; Find then lists every note carrying the
+// tags, minus those with a left-out word, in path order with a score of 0.
+func (idx *Index) Find(query string, opt Options, limit int) []Result {
+	words, totalLen, length := idx.Words, idx.TotalLen, func(d Doc) int { return d.Length }
+	if opt.Titles {
+		words, totalLen, length = idx.TitleWords, idx.TitleLen, func(d Doc) int { return d.TitleLength }
+	}
+	var tags []string
+	for _, t := range opt.Tags {
+		if t = normTag(t); t != "" {
+			tags = append(tags, t)
+		}
+	}
+	allowed := func(doc int32) bool {
+		for _, t := range tags {
+			if !hasTag(idx.Docs[doc].Tags, t) {
+				return false
+			}
+		}
+		return true
+	}
+	return idx.search(query, limit, words, totalLen, length, allowed, len(tags) > 0)
+}
+
+// HasTag reports whether any note carries tag, as Options.Tags matches it.
+func (idx *Index) HasTag(tag string) bool {
+	tag = normTag(tag)
+	for _, d := range idx.Docs {
+		if hasTag(d.Tags, tag) {
+			return true
+		}
+	}
+	return false
+}
+
+// search ranks the notes that allowed accepts against query using the
+// postings in words, whose documents have the lengths given by length and add
+// up to totalLen. If listAll is set and query looks for nothing, every
+// allowed note without an excluded term is returned.
+func (idx *Index) search(query string, limit int, words map[string]*Postings, totalLen int64, length func(Doc) int, allowed func(int32) bool, listAll bool) []Result {
 	if len(idx.Docs) == 0 {
 		return nil
 	}
@@ -313,6 +362,7 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 	matched := make(map[int32]int)
 	requiredMatched := make(map[int32]int)
 	excluded := make(map[int32]bool)
+	positive := 0
 	for _, t := range terms {
 		if t.excluded {
 			for doc := range occurrences(words, t.words) {
@@ -320,6 +370,7 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 			}
 			continue
 		}
+		positive++
 		if t.required {
 			required++
 		}
@@ -343,9 +394,18 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 		}
 	}
 
+	if positive == 0 {
+		if !listAll {
+			return nil
+		}
+		for id := range idx.Docs {
+			scores[int32(id)] = 0
+		}
+	}
+
 	results := make([]Result, 0, len(scores))
 	for id, s := range scores {
-		if requiredMatched[id] < required || excluded[id] {
+		if requiredMatched[id] < required || excluded[id] || !allowed(id) {
 			continue
 		}
 		results = append(results, Result{

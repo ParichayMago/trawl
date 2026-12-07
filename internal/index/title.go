@@ -17,29 +17,20 @@ var (
 // Markdown heading outside code blocks. It returns the title and the 1-based
 // line it is on, or "" and 0 if the note has neither.
 func noteTitle(text string) (string, int) {
-	lines := strings.Split(text, "\n")
-	for i := range lines {
-		lines[i] = strings.TrimRight(lines[i], " \t\r")
-	}
+	lines := noteLines(text)
 	start := 0
-	if len(lines) > 0 && lines[0] == "---" {
-		for end := 1; end < len(lines); end++ {
-			if lines[end] != "---" && lines[end] != "..." {
+	if end := frontMatterEnd(lines); end > 0 {
+		for i := 1; i < end; i++ {
+			m := frontMatterTitle.FindStringSubmatch(lines[i])
+			if m == nil {
 				continue
 			}
-			for i := 1; i < end; i++ {
-				m := frontMatterTitle.FindStringSubmatch(lines[i])
-				if m == nil {
-					continue
-				}
-				if t := unquote(m[1]); t != "" && t != "|" && t != ">" {
-					return t, i + 1
-				}
-				break
+			if t := unquote(m[1]); t != "" && t != "|" && t != ">" {
+				return t, i + 1
 			}
-			start = end + 1
 			break
 		}
+		start = end + 1
 	}
 	fence := ""
 	for i := start; i < len(lines); i++ {
