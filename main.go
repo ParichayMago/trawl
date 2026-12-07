@@ -370,7 +370,7 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 		// A listing has no scores to show, so it shows each note's date.
 		score := fmt.Sprintf("%6.2f", r.Score)
 		if listing {
-			score = r.Date
+			score = fmt.Sprintf("%-10s", r.Date)
 		}
 		line, snippet := show(r.Path)
 		if line == 0 {

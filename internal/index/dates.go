@@ -5,6 +5,7 @@ import (
 	"path"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -14,12 +15,17 @@ var (
 	frontMatterDate = regexp.MustCompile(`^(?i:date)\s*:\s*["']?(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:$|[^\d])`)
 	fileNameDate    = regexp.MustCompile(`^(\d{4})-?(\d{2})-?(\d{2})(?:$|[^\d])`)
 	dateBound       = regexp.MustCompile(`^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?$`)
+	yearFolder      = regexp.MustCompile(`^[1-9]\d{3}$`)
+	monthDayFolder  = regexp.MustCompile(`^\d{2}$`)
 )
 
-// noteDate returns the date of a note as YYYY-MM-DD: the date field of its
-// front matter, or else a date at the start of its file name, such as
-// 2019-03-12-interview.md or 20190312 interview.md, or else the day it was
-// last modified.
+// noteDate returns the date of a note: the date field of its front matter,
+// or else a date at the start of its file name, such as
+// 2019-03-12-interview.md or 20190312 interview.md, or else the year folder
+// it sits in, as folderDate finds it, or else the day it was last modified.
+// The date is YYYY-MM-DD, except that a year folder without month and day
+// folders below it gives only YYYY, and one with only a month folder gives
+// YYYY-MM.
 func noteDate(rel, text string, modified time.Time) string {
 	lines := noteLines(text)
 	end := frontMatterEnd(lines)
@@ -36,7 +42,50 @@ func noteDate(rel, text string, modified time.Time) string {
 			return d
 		}
 	}
+	if d := folderDate(rel); d != "" {
+		return d
+	}
 	return modified.Local().Format(dateLayout)
+}
+
+// folderDate returns the date the folders holding the note at rel give it:
+// the year of the innermost folder named like 2017, refined by a month
+// folder such as 03 directly inside it and a day folder such as 12 directly
+// inside that, as YYYY, YYYY-MM or YYYY-MM-DD. It returns "" if no folder
+// holding the note is named like a year.
+func folderDate(rel string) string {
+	dirs := strings.Split(path.Dir(rel), "/")
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if !yearFolder.MatchString(dirs[i]) {
+			continue
+		}
+		date := dirs[i]
+		if i+1 < len(dirs) && monthDayFolder.MatchString(dirs[i+1]) {
+			if _, ok := validDate(dirs[i], dirs[i+1], "1"); ok {
+				date += "-" + dirs[i+1]
+				if i+2 < len(dirs) && monthDayFolder.MatchString(dirs[i+2]) {
+					if d, ok := validDate(dirs[i], dirs[i+1], dirs[i+2]); ok {
+						date = d
+					}
+				}
+			}
+		}
+		return date
+	}
+	return ""
+}
+
+// dateBounds returns the first and last day, as YYYY-MM-DD, of a note date
+// as noteDate makes it.
+func dateBounds(date string) (string, string) {
+	if len(date) == len(dateLayout) {
+		return date, date
+	}
+	first, last, err := dateSpan(date)
+	if err != nil {
+		return date, date
+	}
+	return first, last
 }
 
 // validDate formats year, month and day as YYYY-MM-DD if they make a real

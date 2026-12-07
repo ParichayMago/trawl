@@ -23,6 +23,19 @@ func TestNoteDate(t *testing.T) {
 		{"longer number in file name", "201903121.md", "", "2024-02-09"},
 		{"date later in file name", "interview-2019-03-12.md", "", "2024-02-09"},
 		{"modified", "x.md", "", "2024-02-09"},
+		{"year folder", "2017/interviews/schroedinger-cat-labs.md", "", "2017"},
+		{"year folder at the top", "2017/x.md", "", "2017"},
+		{"year folder deeper down", "archive/2017/x.md", "", "2017"},
+		{"innermost year folder", "2016/2017/x.md", "", "2017"},
+		{"month folder", "2017/03/x.md", "", "2017-03"},
+		{"month and day folders", "2017/03/12/talks/x.md", "", "2017-03-12"},
+		{"month folder not inside the year", "2017/interviews/03/x.md", "", "2017"},
+		{"impossible month folder", "2017/13/x.md", "", "2017"},
+		{"impossible day folder", "2017/02/30/x.md", "", "2017-02"},
+		{"front matter beats year folder", "2017/x.md", "---\ndate: 2016-12-31\n---\n", "2016-12-31"},
+		{"file name beats year folder", "2017/2018-01-05 plan.md", "", "2018-01-05"},
+		{"not a year folder", "2017-trip/0123/12345/x.md", "", "2024-02-09"},
+		{"file named like a year", "2017.md", "", "2024-02-09"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -51,6 +64,40 @@ func TestDateRange(t *testing.T) {
 	for _, bad := range [][2]string{{"2019-13", ""}, {"", "2019-02-29"}, {"19", ""}, {"2019-03-12x", ""}, {"2022", "2021"}} {
 		if _, _, err := DateRange(bad[0], bad[1]); err == nil {
 			t.Errorf("DateRange(%q, %q) accepted", bad[0], bad[1])
+		}
+	}
+}
+
+func TestFindDatesByYearFolder(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"2017/interviews/cat.md": "schrödinger",
+		"2017/03/box.md":         "schrödinger",
+		"2017/2017-06-01-lab.md": "schrödinger",
+	})
+	idx, err := Build(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		from, to string
+		want     int
+	}{
+		{"2017", "2017", 3},
+		{"2016", "", 3},
+		{"", "2018", 3},
+		{"2017-03", "2017-03", 1}, // only the note from the 03 folder
+		{"2017-03", "2017-06", 2}, // the 03 folder and the dated file name
+		{"2017-06-01", "2017", 1}, // a year-only note may be from before June
+		{"2018", "", 0},
+	}
+	for _, c := range cases {
+		first, last, err := DateRange(c.from, c.to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := idx.Find("schrödinger", Options{From: first, To: last}, 0); len(got) != c.want {
+			t.Errorf("--from %q --to %q found %d notes, want %d", c.from, c.to, len(got), c.want)
 		}
 	}
 }

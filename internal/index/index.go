@@ -22,8 +22,9 @@ import (
 // misread or silently missing words. Version 2 decodes non-UTF-8 notes;
 // version 3 records word positions for phrase search; version 4 indexes
 // titles; version 5 records tags; version 6 records dates; version 7 records
-// each note's size and modification time for Update.
-const formatVersion = 7
+// each note's size and modification time for Update; version 8 dates notes
+// by their year folders.
+const formatVersion = 8
 
 // BM25 parameters; these are the commonly used defaults.
 const (
@@ -44,7 +45,7 @@ type Doc struct {
 	Length      int      // number of tokens
 	TitleLength int      // number of tokens in the title
 	Tags        []string // from the front matter, normalized by normTag
-	Date        string   // YYYY-MM-DD, as noteDate finds it
+	Date        string   // YYYY-MM-DD, or YYYY or YYYY-MM, as noteDate finds it
 	// Size and Modified (in Unix nanoseconds) are the file's when it was
 	// read, so Update can tell whether it has changed since.
 	Size     int64
@@ -117,7 +118,7 @@ type Result struct {
 	Path    string // absolute path to the note
 	Score   float64
 	Matched int    // how many different query words and phrases the note contains
-	Date    string // the note's date as YYYY-MM-DD
+	Date    string // the note's date as YYYY-MM-DD, or YYYY or YYYY-MM if that is all that is known
 }
 
 // IsNote reports whether a file name looks like a note trawl should index.
@@ -489,7 +490,8 @@ type Options struct {
 	Tags []string
 	// From and To, as YYYY-MM-DD, limit the search to notes dated between
 	// them, both days included; DateRange makes them from partial dates. An
-	// empty bound leaves that side open.
+	// empty bound leaves that side open. A note known only to be from a
+	// year or month is included only if all of it lies between them.
 	From, To string
 	// Folders limits the search to notes anywhere under a folder matching
 	// one of these patterns, as made by FolderPattern: slash-separated paths
@@ -514,8 +516,8 @@ func (idx *Index) Find(query string, opt Options, limit int) []Result {
 		}
 	}
 	allowed := func(doc int32) bool {
-		d := idx.Docs[doc].Date
-		if opt.From != "" && d < opt.From || opt.To != "" && d > opt.To {
+		first, last := dateBounds(idx.Docs[doc].Date)
+		if opt.From != "" && first < opt.From || opt.To != "" && last > opt.To {
 			return false
 		}
 		for _, t := range tags {

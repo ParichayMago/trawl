@@ -593,3 +593,38 @@ func TestSearchWithoutNotesFolder(t *testing.T) {
 		t.Errorf("stderr = %q", errOut.String())
 	}
 }
+
+func TestSearchDatesNoteByYearFolderAfterAnEdit(t *testing.T) {
+	notes := t.TempDir()
+	p := filepath.Join(notes, "2017", "interviews", "schroedinger-cat-labs.md")
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, []byte("# Cat labs\nThe box.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	then := time.Date(2017, 5, 4, 12, 0, 0, 0, time.Local)
+	os.Chtimes(p, then, then)
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("Schrödinger would have liked it.\n")
+	f.Close()
+
+	out.Reset()
+	if code := run([]string{"search", "--index", indexFile, "--from", "2017", "--to", "2017", "schrödinger"}, &out, &errOut); code != 0 || !strings.Contains(out.String(), p+":3\n") {
+		t.Fatalf("search: exit %d, stderr %q, output %q", code, errOut.String(), out.String())
+	}
+	out.Reset()
+	if code := run([]string{"search", "--index", indexFile, "--in", "2017/interviews"}, &out, &errOut); code != 0 {
+		t.Fatalf("listing: exit %d, stderr %q", code, errOut.String())
+	}
+	if want := "2017        " + p + ":1\n"; !strings.HasPrefix(out.String(), want) {
+		t.Errorf("listing = %q, want it to start with %q", out.String(), want)
+	}
+}
