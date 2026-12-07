@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/gob"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -550,31 +551,6 @@ func TestSearchCatchesUpWithTheNotesFolder(t *testing.T) {
 	}
 }
 
-func TestSearchRebuildsAnIndexFromAnotherVersion(t *testing.T) {
-	notes := t.TempDir()
-	if err := os.WriteFile(filepath.Join(notes, "a.md"), []byte("sastrugi"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	idx, err := index.Build([]string{notes}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	idx.Version--
-	indexFile := filepath.Join(t.TempDir(), "idx.gob")
-	if err := idx.Save(indexFile); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		var out, errOut bytes.Buffer
-		if code := run([]string{"search", "--index", indexFile, "sastrugi"}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "a.md") {
-			t.Fatalf("search: exit %d, stderr %q, output %q", code, errOut.String(), out.String())
-		}
-	}
-	if _, err := index.Load(indexFile); err != nil {
-		t.Errorf("rebuilt index not saved: %v", err)
-	}
-}
-
 func TestSearchWithoutNotesFolder(t *testing.T) {
 	notes := filepath.Join(t.TempDir(), "notes")
 	os.MkdirAll(notes, 0o755)
@@ -749,26 +725,116 @@ func TestSearchSeveralFolders(t *testing.T) {
 	}
 }
 
-func TestSearchRebuildsAnIndexOfOneFolderFromBefore(t *testing.T) {
-	notes := t.TempDir()
-	if err := os.WriteFile(filepath.Join(notes, "a.md"), []byte("sastrugi"), 0o644); err != nil {
-		t.Fatal(err)
+func TestSearchRebuildsAnUnreadableIndex(t *testing.T) {
+	notes, transcripts := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(notes, "a.md"), []byte("sastrugi on the ridge"), 0o644)
+	os.WriteFile(filepath.Join(transcripts, "b.md"), []byte("sastrugi again"), 0o644)
+	dir := t.TempDir()
+
+	// The layout of version 9, which kept one folder in Root and one scan
+	// time, and of version 10, with several folders, both without a header.
+	type doc struct {
+		Path   string
+		Length int
 	}
-	idx, err := index.Build([]string{notes}, nil)
-	if err != nil {
-		t.Fatal(err)
+	v9 := struct {
+		Version int
+		Root    string
+		Docs    []doc
+		Scanned int64
+	}{9, notes, []doc{{"a.md", 4}}, 1}
+	v10 := struct {
+		Version int
+		Roots   []string
+		Docs    []doc
+		Scanned []int64
+	}{10, []string{notes, transcripts}, []doc{{"a.md", 4}}, []int64{1, 1}}
+	encode := func(name string, v any) string {
+		p := filepath.Join(dir, name)
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := gob.NewEncoder(f).Encode(v); err != nil {
+			t.Fatal(err)
+		}
+		return p
 	}
-	// Indexes before version 10 named their one folder in Root.
-	idx.Version, idx.Root, idx.Roots = 9, notes, nil
-	indexFile := filepath.Join(t.TempDir(), "idx.gob")
-	if err := idx.Save(indexFile); err != nil {
-		t.Fatal(err)
-	}
+
+	// A current index cut in half, and one with a byte changed in its body.
+	current := filepath.Join(dir, "current.gob")
 	var out, errOut bytes.Buffer
-	if code := run([]string{"search", "--index", indexFile, "sastrugi"}, &out, &errOut); code != 0 || !strings.Contains(out.String(), filepath.Join(notes, "a.md")) {
-		t.Fatalf("search: exit %d, stderr %q, output %q", code, errOut.String(), out.String())
+	if code := run([]string{"index", "--index", current, notes, transcripts}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
 	}
-	if _, err := index.Load(indexFile); err != nil {
-		t.Errorf("rebuilt index not saved: %v", err)
+	data, _ := os.ReadFile(current)
+	half := filepath.Join(dir, "half.gob")
+	os.WriteFile(half, data[:len(data)/2], 0o644)
+	flipped := filepath.Join(dir, "flipped.gob")
+	data[len(data)-10] ^= 0xff
+	os.WriteFile(flipped, data, 0o644)
+
+	for _, c := range []struct {
+		file, problem string
+		roots         []string
+	}{
+		{encode("v9.gob", v9), "was written by a different version of trawl", []string{notes}},
+		{encode("v10.gob", v10), "was written by a different version of trawl", []string{notes, transcripts}},
+		{half, "is damaged (unexpected EOF)", []string{notes, transcripts}},
+		{flipped, "is damaged (checksum mismatch)", []string{notes, transcripts}},
+	} {
+		for i := range 2 {
+			out.Reset()
+			errOut.Reset()
+			code := run([]string{"search", "--index", c.file, "sastrugi"}, &out, &errOut)
+			if code != 0 || strings.Count(out.String(), "sastrugi") != len(c.roots) {
+				t.Errorf("%s, search %d: exit %d, stderr %q, output %q", filepath.Base(c.file), i+1, code, errOut.String(), out.String())
+				continue
+			}
+			want := ""
+			if i == 0 {
+				want = fmt.Sprintf("trawl: the index %s %s; building it again from %s\n", c.file, c.problem, strings.Join(c.roots, " and "))
+			}
+			if errOut.String() != want {
+				t.Errorf("%s, search %d: stderr %q, want %q", filepath.Base(c.file), i+1, errOut.String(), want)
+			}
+		}
+	}
+
+	// A file that doesn't even say which folders it covers.
+	junk := filepath.Join(dir, "junk.gob")
+	os.WriteFile(junk, []byte("not an index"), 0o644)
+	errOut.Reset()
+	if code := run([]string{"search", "--index", junk, "sastrugi"}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "doesn't say which folders it covers; run \"trawl index DIR...\"") {
+		t.Errorf("junk index: exit %d, stderr %q", code, errOut.String())
+	}
+}
+
+func TestSearchRebuildsWithAFolderOffline(t *testing.T) {
+	notes, transcripts := t.TempDir(), filepath.Join(t.TempDir(), "transcripts")
+	os.MkdirAll(transcripts, 0o755)
+	os.WriteFile(filepath.Join(notes, "a.md"), []byte("sastrugi"), 0o644)
+	os.WriteFile(filepath.Join(transcripts, "b.md"), []byte("sastrugi"), 0o644)
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes, transcripts}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+	data, _ := os.ReadFile(indexFile)
+	os.WriteFile(indexFile, data[:len(data)-1], 0o644)
+	os.Rename(transcripts, transcripts+".away")
+
+	search := func() (int, string) {
+		out.Reset()
+		errOut.Reset()
+		return run([]string{"search", "--index", indexFile, "sastrugi"}, &out, &errOut), out.String()
+	}
+	if code, got := search(); code != 0 || !strings.Contains(got, "a.md") || !strings.Contains(errOut.String(), "searching the other folders") {
+		t.Fatalf("search with transcripts away: exit %d, stderr %q, output %q", code, errOut.String(), got)
+	}
+	os.Rename(transcripts+".away", transcripts)
+	if code, got := search(); code != 0 || !strings.Contains(got, "a.md") || !strings.Contains(got, "b.md") || errOut.Len() > 0 {
+		t.Errorf("search once back: exit %d, stderr %q, output %q", code, errOut.String(), got)
 	}
 }

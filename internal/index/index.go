@@ -4,7 +4,6 @@ package index
 import (
 	"bufio"
 	"encoding/binary"
-	"encoding/gob"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -19,14 +18,15 @@ import (
 )
 
 // formatVersion changes whenever the on-disk layout or the way notes are read
-// changes, so an old index is rejected with a clear message instead of being
+// changes, so an old index is recognised, and built again, instead of being
 // misread or silently missing words. Version 2 decodes non-UTF-8 notes;
 // version 3 records word positions for phrase search; version 4 indexes
 // titles; version 5 records tags; version 6 records dates; version 7 records
 // each note's size and modification time for Update; version 8 dates notes
 // by their year folders; version 9 keeps the modification day when it falls
-// within the year folder's year; version 10 indexes several folders.
-const formatVersion = 10
+// within the year folder's year; version 10 indexes several folders; version
+// 11 puts a header with the folders and a checksum before the index.
+const formatVersion = 11
 
 // BM25 parameters; these are the commonly used defaults.
 const (
@@ -104,10 +104,7 @@ type Index struct {
 	// Roots are the folders indexed, as absolute paths. None lies inside
 	// another.
 	Roots []string
-	// Root is where indexes before version 10 kept their one folder; Load
-	// reads it only to report it in a VersionError.
-	Root string
-	Docs []Doc
+	Docs  []Doc
 	// Words maps each word to where it occurs. (Indexes before version 3
 	// kept a differently shaped Postings field, which gob skips, so Load
 	// still reaches the version check.)
@@ -836,70 +833,6 @@ func followedBy(p int32, next [][]int32) bool {
 		}
 	}
 	return true
-}
-
-// Save writes the index to path, creating parent directories as needed. The
-// file is replaced atomically so a failed run never leaves a broken index.
-func (idx *Index) Save(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".trawl-index-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	w := bufio.NewWriter(tmp)
-	if err := gob.NewEncoder(w).Encode(idx); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := w.Flush(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
-}
-
-// ErrNoIndex is returned by Load when no index file exists yet.
-var ErrNoIndex = errors.New("no index found")
-
-// Load reads an index previously written by Save.
-func Load(path string) (*Index, error) {
-	f, err := os.Open(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, ErrNoIndex
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var idx Index
-	if err := gob.NewDecoder(bufio.NewReader(f)).Decode(&idx); err != nil {
-		return nil, fmt.Errorf("reading index %s: %w", path, err)
-	}
-	if idx.Version != formatVersion {
-		roots := idx.Roots
-		if len(roots) == 0 && idx.Root != "" {
-			roots = []string{idx.Root}
-		}
-		return nil, &VersionError{Path: path, Roots: roots}
-	}
-	return &idx, nil
-}
-
-// VersionError is returned by Load for an index written by a different
-// version of trawl, which has to be built again.
-type VersionError struct {
-	Path  string
-	Roots []string // the folders the old index was built from, if known
-}
-
-func (e *VersionError) Error() string {
-	return fmt.Sprintf("index %s was written by a different version of trawl; run trawl index again", e.Path)
 }
 
 // Snippet finds the line of the file at path that contains the most quoted

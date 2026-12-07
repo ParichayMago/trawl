@@ -262,8 +262,9 @@ func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 // loadCurrent loads the index at indexPath and brings it up to date with the
 // indexed folders, reading only the notes added or changed since it was last
 // brought up to date and dropping the deleted ones, then saves it if
-// anything changed. An index written by another version of trawl is built
-// again from scratch. It reports any problem to stderr, including folders
+// anything changed. An index that cannot be read, because another version
+// of trawl wrote it or it is damaged, is built again from scratch for the
+// folders it names. It reports any problem to stderr, including folders
 // that cannot be read and so are left out of the search, and returns false
 // if there is no index to search.
 func loadCurrent(indexPath string, stderr io.Writer) (*index.Index, bool) {
@@ -273,16 +274,25 @@ func loadCurrent(indexPath string, stderr io.Writer) (*index.Index, bool) {
 		}
 	}
 	idx, err := index.Load(indexPath)
-	var old *index.VersionError
+	var bad *index.UnreadableError
 	changed := false
 	switch {
 	case errors.Is(err, index.ErrNoIndex):
-		fmt.Fprintf(stderr, "trawl: no index at %s; run \"trawl index DIR\" first\n", indexPath)
+		fmt.Fprintf(stderr, "trawl: no index at %s; run \"trawl index DIR...\" first\n", indexPath)
 		return nil, false
-	case errors.As(err, &old) && len(old.Roots) > 0:
-		if idx, err = index.Build(old.Roots, onSkip); err != nil {
-			fmt.Fprintf(stderr, "trawl: rebuilding the index: %v\n", err)
+	case errors.As(err, &bad) && len(bad.Roots) == 0:
+		fmt.Fprintf(stderr, "trawl: the index %s %s and doesn't say which folders it covers; run \"trawl index DIR...\" to build it again\n", indexPath, bad.Problem())
+		return nil, false
+	case errors.As(err, &bad):
+		// The index only mirrors the notes, so it can always be made again.
+		fmt.Fprintf(stderr, "trawl: the index %s %s; building it again from %s\n", indexPath, bad.Problem(), strings.Join(bad.Roots, " and "))
+		var ch index.Changes
+		if idx, ch, err = index.Rebuild(bad.Roots, onSkip); err != nil {
+			fmt.Fprintf(stderr, "trawl: %v\n", err)
 			return nil, false
+		}
+		for _, err := range ch.Offline {
+			fmt.Fprintf(stderr, "trawl: %v; searching the other folders\n", err)
 		}
 		changed = true
 	case err != nil:

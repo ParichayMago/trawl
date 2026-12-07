@@ -27,8 +27,10 @@ folder itself is gone, for example because it lives on a drive that isn't
 mounted, the search warns about it and goes through the other folders; the
 folder's notes stay in the index and are back in searches, without being
 read again, as soon as the folder is. If no folder can be read, the search
-stops with an error instead of reporting no notes. An index made by an
-older version of trawl is rebuilt by the next search. Run `trawl index`
+stops with an error instead of reporting no notes. The index is only a copy
+of what is in your notes, so if it can't be read, because an older version
+of trawl made it or the file is damaged, the search says so in one line,
+builds it again for the same folders and carries on. Run `trawl index`
 again only to change which folders are indexed (name them all again), or to
 see what is skipped with `--skipped`.
 
