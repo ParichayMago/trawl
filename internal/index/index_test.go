@@ -61,6 +61,86 @@ func TestBuildIndexesNotesOnly(t *testing.T) {
 	}
 }
 
+func TestBuildReportsEverySkip(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"2014/a.md":              "alpha",
+		"2015/scan.PDF":          "pdf",
+		"2015/README":            "no extension",
+		"2016/.draft.md":         "hidden file",
+		".git/config":            "x",
+		".git/objects/ab/cdef":   "x",
+		".git/objects/ab/012345": "x",
+		"2017/locked.md":         "secret",
+	})
+	if err := os.Symlink(filepath.Join(root, "2014", "a.md"), filepath.Join(root, "2017", "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(root, "2017", "locked.md")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	canLock := true
+	if f, err := os.Open(locked); err == nil {
+		f.Close()
+		canLock = false // running as root; permissions are not enforced
+	}
+
+	var skips []Skip
+	idx, err := Build(root, func(s Skip) { skips = append(skips, s) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]Skip)
+	total := 0
+	for _, s := range skips {
+		rel, _ := filepath.Rel(root, s.Path)
+		got[filepath.ToSlash(rel)] = s
+		total += s.Files
+	}
+
+	want := map[string]struct {
+		reason string
+		files  int
+		dir    bool
+	}{
+		".git":           {"hidden folder, 3 files inside", 3, true},
+		"2015/README":    {"no file extension", 1, false},
+		"2015/scan.PDF":  {"not a note type (.PDF)", 1, false},
+		"2016/.draft.md": {"hidden file", 1, false},
+		"2017/link.md":   {"symbolic link, not followed", 1, false},
+	}
+	if canLock {
+		want["2017/locked.md"] = struct {
+			reason string
+			files  int
+			dir    bool
+		}{"cannot read", 1, false}
+	}
+	if len(got) != len(want) {
+		t.Errorf("got %d skips, want %d: %+v", len(got), len(want), skips)
+	}
+	for rel, w := range want {
+		s, ok := got[rel]
+		if !ok {
+			t.Errorf("%s was not reported as skipped", rel)
+			continue
+		}
+		if s.Reason != w.reason || s.Files != w.files || s.Dir != w.dir {
+			t.Errorf("%s: got %+v, want reason %q, files %d, dir %v", rel, s, w.reason, w.files, w.dir)
+		}
+		if (rel == "2017/locked.md") != (s.Err != nil) {
+			t.Errorf("%s: Err = %v", rel, s.Err)
+		}
+	}
+
+	// Indexed notes plus skipped files account for every regular file, as
+	// "find -type f" counts them (the symlink is not a regular file).
+	if n := len(idx.Docs) + total - 1; n != 8 {
+		t.Errorf("indexed %d + skipped %d files, want 8 regular files in total", len(idx.Docs), total-1)
+	}
+}
+
 func TestBuildRejectsFile(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "note.md")
 	if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {

@@ -79,10 +79,26 @@ func isSeparator(r rune) bool {
 	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 }
 
+// Skip describes something under the notes folder that Build left out.
+type Skip struct {
+	Path   string // absolute path
+	Dir    bool   // whether Path is a folder
+	Reason string
+	// Files is how many files the skip accounts for: 1 for a single file, the
+	// number of regular files inside for a hidden folder, and 0 for a folder
+	// that could not be read.
+	Files int
+	Err   error // set when the skip is due to a read error
+}
+
 // Build walks root and indexes every note file beneath it. Hidden files and
-// directories (such as .git or .obsidian) are skipped. Files that cannot be
-// read are reported to warn, if non-nil, and left out.
-func Build(root string, warn func(path string, err error)) (*Index, error) {
+// folders (such as .git or .obsidian), files that aren't notes, symbolic
+// links and unreadable files are left out, and each is reported to skipped
+// if it is non-nil.
+func Build(root string, skipped func(Skip)) (*Index, error) {
+	if skipped == nil {
+		skipped = func(Skip) {}
+	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -105,28 +121,44 @@ func Build(root string, warn func(path string, err error)) (*Index, error) {
 			if path == absRoot {
 				return err
 			}
-			if warn != nil {
-				warn(path, err)
-			}
 			if d != nil && d.IsDir() {
+				skipped(Skip{Path: path, Dir: true, Reason: "cannot read folder", Err: err})
 				return fs.SkipDir
 			}
+			skipped(Skip{Path: path, Reason: "cannot read", Files: 1, Err: err})
 			return nil
 		}
-		if path != absRoot && strings.HasPrefix(d.Name(), ".") {
-			if d.IsDir() {
-				return fs.SkipDir
+		if path == absRoot {
+			return nil
+		}
+		hidden := strings.HasPrefix(d.Name(), ".")
+		switch {
+		case d.IsDir() && hidden:
+			n := countFiles(path)
+			skipped(Skip{Path: path, Dir: true, Reason: fmt.Sprintf("hidden folder, %d %s inside", n, plural(n, "file", "files")), Files: n})
+			return fs.SkipDir
+		case d.IsDir():
+			return nil
+		case d.Type()&fs.ModeSymlink != 0:
+			skipped(Skip{Path: path, Reason: "symbolic link, not followed", Files: 1})
+			return nil
+		case !d.Type().IsRegular():
+			skipped(Skip{Path: path, Reason: "not a regular file", Files: 1})
+			return nil
+		case hidden:
+			skipped(Skip{Path: path, Reason: "hidden file", Files: 1})
+			return nil
+		case !IsNote(d.Name()):
+			reason := "no file extension"
+			if ext := filepath.Ext(d.Name()); ext != "" {
+				reason = "not a note type (" + ext + ")"
 			}
-			return nil
-		}
-		if !d.Type().IsRegular() || !IsNote(d.Name()) {
+			skipped(Skip{Path: path, Reason: reason, Files: 1})
 			return nil
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			if warn != nil {
-				warn(path, err)
-			}
+			skipped(Skip{Path: path, Reason: "cannot read", Files: 1, Err: err})
 			return nil
 		}
 		rel, err := filepath.Rel(absRoot, path)
@@ -140,6 +172,26 @@ func Build(root string, warn func(path string, err error)) (*Index, error) {
 		return nil, err
 	}
 	return idx, nil
+}
+
+// countFiles counts the regular files anywhere under dir, the way
+// "find dir -type f" would, ignoring anything it cannot read.
+func countFiles(dir string) int {
+	n := 0
+	filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			n++
+		}
+		return nil
+	})
+	return n
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 func (idx *Index) add(rel, text string) {

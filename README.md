@@ -21,10 +21,19 @@ The line shown is the one containing the most of your different search words;
 if several tie, the earliest wins.
 
 Trawl indexes `.md`, `.markdown`, `.txt` and `.text` files in every subfolder,
-skipping hidden files and folders such as `.git` or `.obsidian`. Matching is
-case-insensitive on whole words. Notes containing more of your different
-search words always come first; notes with the same number are ranked with
-BM25.
+skipping hidden files and folders such as `.git` or `.obsidian`. Symbolic
+links are not followed. `trawl index` reports how many files it left out; to
+see each one and why, add `--skipped`:
+
+    trawl index --skipped ~/notes
+
+The notes indexed plus the files skipped add up to what
+`find ~/notes -type f` counts, except that symbolic links are listed too and
+files inside unreadable folders can't be counted.
+
+Matching is case-insensitive on whole words. Notes containing more of your
+different search words always come first; notes with the same number are
+ranked with BM25.
 
 ## Where the index lives
 

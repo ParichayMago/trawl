@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,9 @@ import (
 const usage = `trawl: search a folder of notes from the terminal.
 
 Usage:
-  trawl index [--index FILE] DIR     build the index for the notes in DIR
+  trawl index [--index FILE] [--skipped] DIR
+                                     build the index for the notes in DIR;
+                                     --skipped lists files left out and why
   trawl search [--index FILE] [-n N] WORD...
                                      list the notes that best match WORDs
 
@@ -86,19 +89,31 @@ func runIndex(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trawl index", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	indexPath := fs.String("index", defaultIndexPath(), "index `file` to write")
+	listSkipped := fs.Bool("skipped", false, "list every file left out of the index and why")
 	dirs, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
 	}
 	if len(dirs) != 1 {
-		fmt.Fprintln(stderr, "usage: trawl index [--index FILE] DIR")
+		fmt.Fprintln(stderr, "usage: trawl index [--index FILE] [--skipped] DIR")
 		return 2
 	}
 
-	warn := func(path string, err error) {
-		fmt.Fprintf(stderr, "trawl: skipping %s: %v\n", path, err)
+	skippedFiles, unreadableDirs := 0, 0
+	onSkip := func(s index.Skip) {
+		skippedFiles += s.Files
+		if s.Files == 0 {
+			unreadableDirs++
+		}
+		line := describeSkip(s)
+		switch {
+		case *listSkipped:
+			fmt.Fprintln(stdout, line)
+		case s.Err != nil:
+			fmt.Fprintf(stderr, "trawl: skipping %s\n", line)
+		}
 	}
-	idx, err := index.Build(dirs[0], warn)
+	idx, err := index.Build(dirs[0], onSkip)
 	if err != nil {
 		fmt.Fprintf(stderr, "trawl: %v\n", err)
 		return 1
@@ -107,8 +122,44 @@ func runIndex(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "trawl: writing index: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Indexed %d notes from %s into %s\n", len(idx.Docs), idx.Root, *indexPath)
+	fmt.Fprintf(stdout, "Indexed %d %s from %s into %s\n", len(idx.Docs), plural(len(idx.Docs), "note", "notes"), idx.Root, *indexPath)
+	if skippedFiles > 0 || unreadableDirs > 0 {
+		msg := fmt.Sprintf("Skipped %d %s", skippedFiles, plural(skippedFiles, "file", "files"))
+		if unreadableDirs > 0 {
+			msg += fmt.Sprintf(" and %d %s that could not be read", unreadableDirs, plural(unreadableDirs, "folder", "folders"))
+		}
+		if !*listSkipped {
+			msg += "; add --skipped to see which and why"
+		}
+		fmt.Fprintln(stdout, msg+".")
+	}
 	return 0
+}
+
+// describeSkip formats a skipped entry as "path: reason", with a trailing
+// slash on folders and the underlying error, if any, after the reason.
+func describeSkip(s index.Skip) string {
+	path := s.Path
+	if s.Dir {
+		path += string(filepath.Separator)
+	}
+	line := path + ": " + s.Reason
+	if s.Err != nil {
+		err := s.Err
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		line += ": " + err.Error()
+	}
+	return line
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 func runSearch(args []string, stdout, stderr io.Writer) int {

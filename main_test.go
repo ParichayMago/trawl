@@ -44,6 +44,47 @@ func TestIndexThenSearch(t *testing.T) {
 	}
 }
 
+func TestIndexSkippedFlag(t *testing.T) {
+	notes := t.TempDir()
+	for name, body := range map[string]string{
+		"2013/trip.md":          "Trip to Lisbon.",
+		"2013/photo.jpg":        "jpeg",
+		".obsidian/app.json":    "{}",
+		".obsidian/themes/a.md": "theme",
+	} {
+		p := filepath.Join(notes, name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+	if got := out.String(); !strings.Contains(got, "Skipped 3 files; add --skipped to see which and why.") || strings.Contains(got, "photo.jpg") {
+		t.Errorf("plain index output = %q", got)
+	}
+
+	out.Reset()
+	if code := run([]string{"index", notes, "--skipped", "--index", indexFile}, &out, &errOut); code != 0 {
+		t.Fatalf("index --skipped exit %d: %s", code, errOut.String())
+	}
+	got := out.String()
+	for _, want := range []string{
+		filepath.Join(notes, ".obsidian") + "/: hidden folder, 2 files inside\n",
+		filepath.Join(notes, "2013", "photo.jpg") + ": not a note type (.jpg)\n",
+		"Indexed 1 note from",
+		"Skipped 3 files.\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("index --skipped output missing %q:\n%s", want, got)
+		}
+	}
+}
+
 func TestDefaultIndexUsesEnvThenCache(t *testing.T) {
 	t.Setenv("TRAWL_INDEX", "/somewhere/else.gob")
 	if got := defaultIndexPath(); got != "/somewhere/else.gob" {
