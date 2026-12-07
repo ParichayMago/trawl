@@ -19,8 +19,9 @@ import (
 // formatVersion changes whenever the on-disk layout or the way notes are read
 // changes, so an old index is rejected with a clear message instead of being
 // misread or silently missing words. Version 2 decodes non-UTF-8 notes;
-// version 3 records word positions for phrase search.
-const formatVersion = 3
+// version 3 records word positions for phrase search; version 4 indexes
+// titles.
+const formatVersion = 4
 
 // BM25 parameters; these are the commonly used defaults.
 const (
@@ -37,8 +38,9 @@ var noteExtensions = map[string]bool{
 
 // Doc is one indexed note.
 type Doc struct {
-	Path   string // relative to Index.Root, slash-separated
-	Length int    // number of tokens
+	Path        string // relative to Index.Root, slash-separated
+	Length      int    // number of tokens
+	TitleLength int    // number of tokens in the title
 }
 
 // Postings lists the documents one word occurs in, in ascending order, and
@@ -94,6 +96,9 @@ type Index struct {
 	// still reaches the version check.)
 	Words    map[string]*Postings
 	TotalLen int64
+	// TitleWords and TitleLen do the same for the notes' titles.
+	TitleWords map[string]*Postings
+	TitleLen   int64
 }
 
 // Result is one search hit.
@@ -154,9 +159,10 @@ func Build(root string, skipped func(Skip)) (*Index, error) {
 	}
 
 	idx := &Index{
-		Version: formatVersion,
-		Root:    absRoot,
-		Words:   make(map[string]*Postings),
+		Version:    formatVersion,
+		Root:       absRoot,
+		Words:      make(map[string]*Postings),
+		TitleWords: make(map[string]*Postings),
 	}
 	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -238,19 +244,26 @@ func plural(n int, one, many string) string {
 
 func (idx *Index) add(rel, text string) {
 	tokens := Tokenize(text)
+	title := Tokenize(titleText(rel, text))
 	id := int32(len(idx.Docs))
-	idx.Docs = append(idx.Docs, Doc{Path: rel, Length: len(tokens)})
+	idx.Docs = append(idx.Docs, Doc{Path: rel, Length: len(tokens), TitleLength: len(title)})
 	idx.TotalLen += int64(len(tokens))
+	idx.TitleLen += int64(len(title))
+	addPostings(idx.Words, id, tokens)
+	addPostings(idx.TitleWords, id, title)
+}
 
+// addPostings records where each of the tokens of document id occurs.
+func addPostings(words map[string]*Postings, id int32, tokens []string) {
 	positions := make(map[string][]int)
 	for i, t := range tokens {
 		positions[t] = append(positions[t], i)
 	}
 	for t, pos := range positions {
-		ps := idx.Words[t]
+		ps := words[t]
 		if ps == nil {
 			ps = &Postings{}
-			idx.Words[t] = ps
+			words[t] = ps
 		}
 		ps.Docs = append(ps.Docs, id)
 		ps.Counts = append(ps.Counts, int32(len(pos)))
@@ -272,11 +285,24 @@ func (idx *Index) add(rel, text string) {
 // orders notes that contain the same number. A limit of zero or less returns
 // all hits.
 func (idx *Index) Search(query string, limit int) []Result {
+	return idx.search(query, limit, idx.Words, idx.TotalLen, func(d Doc) int { return d.Length })
+}
+
+// SearchTitles is like Search but looks only at the notes' titles. A note's
+// title is the title field of the front matter block at its top, or else its
+// first Markdown heading, or else its file name without the extension.
+func (idx *Index) SearchTitles(query string, limit int) []Result {
+	return idx.search(query, limit, idx.TitleWords, idx.TitleLen, func(d Doc) int { return d.TitleLength })
+}
+
+// search ranks notes against query using the postings in words, whose
+// documents have the lengths given by length and add up to totalLen.
+func (idx *Index) search(query string, limit int, words map[string]*Postings, totalLen int64, length func(Doc) int) []Result {
 	if len(idx.Docs) == 0 {
 		return nil
 	}
 	n := float64(len(idx.Docs))
-	avgLen := float64(idx.TotalLen) / n
+	avgLen := float64(totalLen) / n
 	if avgLen == 0 {
 		avgLen = 1
 	}
@@ -289,7 +315,7 @@ func (idx *Index) Search(query string, limit int) []Result {
 	excluded := make(map[int32]bool)
 	for _, t := range terms {
 		if t.excluded {
-			for doc := range idx.occurrences(t.words) {
+			for doc := range occurrences(words, t.words) {
 				excluded[doc] = true
 			}
 			continue
@@ -297,7 +323,7 @@ func (idx *Index) Search(query string, limit int) []Result {
 		if t.required {
 			required++
 		}
-		counts := idx.occurrences(t.words)
+		counts := occurrences(words, t.words)
 		if len(counts) == 0 {
 			if t.required {
 				return nil
@@ -308,7 +334,7 @@ func (idx *Index) Search(query string, limit int) []Result {
 		idf := math.Log(1 + (n-df+0.5)/(df+0.5))
 		for doc, c := range counts {
 			tf := float64(c)
-			dl := float64(idx.Docs[doc].Length)
+			dl := float64(length(idx.Docs[doc]))
 			scores[doc] += idf * tf * (k1 + 1) / (tf + k1*(1-b+b*dl/avgLen))
 			matched[doc]++
 			if t.required {
@@ -344,11 +370,11 @@ func (idx *Index) Search(query string, limit int) []Result {
 }
 
 // occurrences counts, for each document containing them, how many times
-// words appear in a row.
-func (idx *Index) occurrences(words []string) map[int32]int {
+// words appear in a row according to postings.
+func occurrences(postings map[string]*Postings, words []string) map[int32]int {
 	lists := make([]*Postings, len(words))
 	for i, w := range words {
-		lists[i] = idx.Words[w]
+		lists[i] = postings[w]
 		if lists[i] == nil {
 			return nil
 		}

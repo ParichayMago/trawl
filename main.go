@@ -20,11 +20,12 @@ Usage:
   trawl index [--index FILE] [--skipped] DIR
                                      build the index for the notes in DIR;
                                      --skipped lists files left out and why
-  trawl search [--index FILE] [-n N] [+|-]WORD... [+|-]"PHRASE"...
+  trawl search [--index FILE] [-n N] [--title] [+|-]WORD... [+|-]"PHRASE"...
                                      list the notes that best match WORDs;
                                      every note listed contains each quoted
                                      PHRASE word for word and each +WORD,
-                                     and none of the -WORDs or -PHRASEs
+                                     and none of the -WORDs or -PHRASEs;
+                                     --title looks only at note titles
 
 The index is stored in %s
 unless --index or the TRAWL_INDEX environment variable says otherwise.
@@ -217,13 +218,14 @@ func searchQuery(args []string) string {
 	return strings.Join(parts, " ")
 }
 
-const searchUsage = `usage: trawl search [--index FILE] [-n N] [+|-]WORD... [+|-]"PHRASE"...`
+const searchUsage = `usage: trawl search [--index FILE] [-n N] [--title] [+|-]WORD... [+|-]"PHRASE"...`
 
 func runSearch(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trawl search", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	indexPath := fs.String("index", defaultIndexPath(), "index `file` to read")
 	limit := fs.Int("n", 10, "show at most `N` notes (0 for all)")
+	titles := fs.Bool("title", false, "look only at note titles: the front matter title, else the first heading, else the file name")
 	words, err := parseInterspersed(fs, args, unknownFlag(fs))
 	if err != nil {
 		return 2
@@ -249,15 +251,20 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	results := idx.Search(query, *limit)
+	search, show := idx.Search, func(path string) (int, string) { return index.Snippet(path, query, 100) }
+	if *titles {
+		search, show = idx.SearchTitles, index.Title
+	}
+	results := search(query, *limit)
 	if len(results) == 0 {
 		fmt.Fprintln(stderr, "No matching notes.")
 		return 1
 	}
 	for _, r := range results {
-		line, snippet := index.Snippet(r.Path, query, 100)
+		line, snippet := show(r.Path)
 		if line == 0 {
-			// The note changed or vanished since indexing; there is no line to point at.
+			// The note changed or vanished since indexing, or its title is
+			// its file name; there is no line to point at.
 			fmt.Fprintf(stdout, "%6.2f  %s\n", r.Score, r.Path)
 			continue
 		}

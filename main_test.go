@@ -220,3 +220,35 @@ func TestSearchRequiredAndExcludedWords(t *testing.T) {
 		t.Errorf("search -h: exit %d, want 2 with flag help", code)
 	}
 }
+
+func TestSearchTitlesFlag(t *testing.T) {
+	notes := t.TempDir()
+	for name, body := range map[string]string{
+		"xenon.md":         "# Xenon pitch\nSee the ice core notes. Ice core, ice core, ice core.",
+		"drilling.md":      "---\ntitle: Ice core drilling\n---\nWe went to Greenland.",
+		"Ice core list.md": "1. first",
+	} {
+		if err := os.WriteFile(filepath.Join(notes, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexFile := filepath.Join(t.TempDir(), "idx.gob")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"index", "--index", indexFile, notes}, &out, &errOut); code != 0 {
+		t.Fatalf("index exit %d: %s", code, errOut.String())
+	}
+	out.Reset()
+	if code := run([]string{"search", "ice core", "--index", indexFile, "--title"}, &out, &errOut); code != 0 {
+		t.Fatalf("search --title exit %d: %s", code, errOut.String())
+	}
+	got := out.String()
+	if strings.Contains(got, "xenon.md") {
+		t.Errorf("title search listed the note that only mentions ice core in its text:\n%s", got)
+	}
+	if !strings.Contains(got, filepath.Join(notes, "drilling.md")+":2\n        title: Ice core drilling\n") {
+		t.Errorf("title search should show drilling.md with its title line:\n%s", got)
+	}
+	if !strings.Contains(got, filepath.Join(notes, "Ice core list.md")+"\n") {
+		t.Errorf("title search should list Ice core list.md by its file name:\n%s", got)
+	}
+}

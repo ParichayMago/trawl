@@ -43,6 +43,18 @@ phrase to look for besides the ones it leaves out. To leave out a word that is
 also one of the search flags, such as `n` or `index`, write it after `--`:
 `trawl search roads -- -n`.
 
+To look only at note titles, add `--title`. The words, phrases and `+`/`-`
+marks work the same way:
+
+    trawl search --title "ice core"
+
+A note's title is the `title:` line in the front matter block at its top
+(the block between two `---` lines that also holds tags and date), or, if
+there is none, its first Markdown heading (`# …`, `## …` and so on, ignoring
+code blocks), or, failing both, its file name without the extension. Title
+hits show the title line; notes found by their file name are listed without
+a line.
+
 Each hit shows its score, the full path to the note with a line number
 (`path:412`, which most editors and terminals can jump to), and that line.
 The line shown is the one containing the most of your quoted phrases, then the
