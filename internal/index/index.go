@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -24,8 +25,8 @@ import (
 // titles; version 5 records tags; version 6 records dates; version 7 records
 // each note's size and modification time for Update; version 8 dates notes
 // by their year folders; version 9 keeps the modification day when it falls
-// within the year folder's year.
-const formatVersion = 9
+// within the year folder's year; version 10 indexes several folders.
+const formatVersion = 10
 
 // BM25 parameters; these are the commonly used defaults.
 const (
@@ -42,7 +43,8 @@ var noteExtensions = map[string]bool{
 
 // Doc is one indexed note.
 type Doc struct {
-	Path        string   // relative to Index.Root, slash-separated
+	Root        int      // which of Index.Roots the note is in
+	Path        string   // relative to that folder, slash-separated
 	Length      int      // number of tokens
 	TitleLength int      // number of tokens in the title
 	Tags        []string // from the front matter, normalized by normTag
@@ -96,11 +98,16 @@ func (ps *Postings) find(doc int32) int {
 	return -1
 }
 
-// Index is an inverted index over the notes under Root.
+// Index is an inverted index over the notes under Roots.
 type Index struct {
 	Version int
-	Root    string
-	Docs    []Doc
+	// Roots are the folders indexed, as absolute paths. None lies inside
+	// another.
+	Roots []string
+	// Root is where indexes before version 10 kept their one folder; Load
+	// reads it only to report it in a VersionError.
+	Root string
+	Docs []Doc
 	// Words maps each word to where it occurs. (Indexes before version 3
 	// kept a differently shaped Postings field, which gob skips, so Load
 	// still reaches the version check.)
@@ -109,9 +116,13 @@ type Index struct {
 	// TitleWords and TitleLen do the same for the notes' titles.
 	TitleWords map[string]*Postings
 	TitleLen   int64
-	// Scanned is when, in Unix nanoseconds, the notes folder was last walked
+	// Scanned holds when, in Unix nanoseconds, each of Roots was last walked
 	// by Build or Update.
-	Scanned int64
+	Scanned []int64
+
+	// offline marks the Roots that the last Update could not read. Their
+	// notes stay in the index but are left out of searches.
+	offline map[int]bool
 }
 
 // Result is one search hit.
@@ -155,46 +166,73 @@ type Skip struct {
 	Err   error // set when the skip is due to a read error
 }
 
-// Build walks root and indexes every note file beneath it. Hidden files and
-// folders (such as .git or .obsidian), files that aren't notes, symbolic
-// links and unreadable files are left out, and each is reported to skipped
-// if it is non-nil.
-func Build(root string, skipped func(Skip)) (*Index, error) {
+// Build walks the folders in roots and indexes every note file beneath
+// them. Hidden files and folders (such as .git or .obsidian), files that
+// aren't notes, symbolic links and unreadable files are left out, and each
+// is reported to skipped if it is non-nil. No folder may lie inside another.
+func Build(roots []string, skipped func(Skip)) (*Index, error) {
 	if skipped == nil {
 		skipped = func(Skip) {}
 	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return nil, err
+	if len(roots) == 0 {
+		return nil, errors.New("no folder to index")
 	}
-	info, err := os.Stat(absRoot)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("%s is not a directory", absRoot)
-	}
-
 	idx := &Index{
 		Version:    formatVersion,
-		Root:       absRoot,
 		Words:      make(map[string]*Postings),
 		TitleWords: make(map[string]*Postings),
 	}
-	scanned := time.Now()
-	err = walk(absRoot, skipped, false, func(path, rel string, info fs.FileInfo) {
-		text, err := readNote(path)
+	for _, root := range roots {
+		absRoot, err := filepath.Abs(root)
 		if err != nil {
-			skipped(Skip{Path: path, Reason: "cannot read", Files: 1, Err: err})
-			return
+			return nil, err
 		}
-		idx.add(rel, text, info)
-	})
-	if err != nil {
-		return nil, err
+		info, err := os.Stat(absRoot)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("%s is not a directory", absRoot)
+		}
+		for _, other := range idx.Roots {
+			switch {
+			case other == absRoot:
+				return nil, fmt.Errorf("%s is given twice", absRoot)
+			case within(other, absRoot):
+				return nil, fmt.Errorf("%s is inside %s; index only %s", absRoot, other, other)
+			case within(absRoot, other):
+				return nil, fmt.Errorf("%s is inside %s; index only %s", other, absRoot, absRoot)
+			}
+		}
+		idx.Roots = append(idx.Roots, absRoot)
 	}
-	idx.Scanned = scanned.UnixNano()
+	for ri, root := range idx.Roots {
+		idx.Scanned = append(idx.Scanned, time.Now().UnixNano())
+		err := walk(root, skipped, false, func(path, rel string, info fs.FileInfo) {
+			text, err := readNote(path)
+			if err != nil {
+				skipped(Skip{Path: path, Reason: "cannot read", Files: 1, Err: err})
+				return
+			}
+			idx.add(ri, rel, text, info)
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	return idx, nil
+}
+
+// within reports whether path lies inside the folder dir; both are clean
+// absolute paths.
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// Path returns the absolute path of the note doc.
+func (idx *Index) Path(doc Doc) string {
+	return filepath.Join(idx.Roots[doc.Root], filepath.FromSlash(doc.Path))
 }
 
 // walk calls note for every note file under absRoot with its path, its
@@ -267,6 +305,9 @@ func walk(absRoot string, skipped func(Skip), onlyErrors bool, note func(path, r
 // Changes counts the notes Update found added, changed and removed.
 type Changes struct {
 	Added, Changed, Removed int
+	// Offline holds an error for each indexed folder Update could not read.
+	// Its notes are kept, unchanged, but left out of searches.
+	Offline []error
 }
 
 // Any reports whether Update changed the index at all.
@@ -280,63 +321,82 @@ func (c Changes) Any() bool {
 // seconds on FAT) can leave the time and, by chance, the size as they were.
 const racyWindow = 2 * time.Second
 
-// Update brings the index in line with the notes folder, so that it holds
-// what Build would now find there. It reads again only the notes that were
-// added since the index was built or last updated, or whose size or
+// Update brings the index in line with the indexed folders, so that it
+// holds what Build would now find there. It reads again only the notes that
+// were added since the index was built or last updated, or whose size or
 // modification time has changed, and drops the notes that were deleted or
 // can no longer be read. Notes it cannot read are reported to skipped if it
-// is non-nil; nothing else is. If it fails, the index is left unchanged.
+// is non-nil; nothing else is.
+//
+// A folder that cannot be read at all, such as one on a drive that isn't
+// mounted, is reported in Changes.Offline; its notes are kept as they were
+// but left out of searches until an Update can read it again. If no folder
+// can be read, Update fails and leaves the index unchanged.
 func (idx *Index) Update(skipped func(Skip)) (Changes, error) {
 	if skipped == nil {
 		skipped = func(Skip) {}
 	}
+	type key struct {
+		root int
+		path string
+	}
 	var ch Changes
-	info, err := os.Stat(idx.Root)
-	if err != nil {
-		var pe *fs.PathError
-		if errors.As(err, &pe) {
-			err = pe.Err
-		}
-		return ch, fmt.Errorf("cannot read the notes folder %s: %w", idx.Root, err)
-	}
-	if !info.IsDir() {
-		return ch, fmt.Errorf("the notes folder %s is not a directory", idx.Root)
-	}
-
 	old := len(idx.Docs)
-	byPath := make(map[string]int, old)
+	byPath := make(map[key]int, old)
 	for i, d := range idx.Docs {
-		byPath[d.Path] = i
+		byPath[key{d.Root, d.Path}] = i
 	}
 	keep := make([]bool, old)
-	scanned := time.Now()
-	racy := idx.Scanned - int64(racyWindow)
-	err = walk(idx.Root, skipped, true, func(path, rel string, info fs.FileInfo) {
-		id, known := byPath[rel]
-		if known {
-			d := idx.Docs[id]
-			modified := info.ModTime().UnixNano()
-			if d.Size == info.Size() && d.Modified == modified && modified < racy {
-				keep[id] = true
-				return
-			}
+	offline := make(map[int]bool)
+	scannedAt := slices.Clone(idx.Scanned)
+	for ri, root := range idx.Roots {
+		scanned := time.Now().UnixNano()
+		racy := idx.Scanned[ri] - int64(racyWindow)
+		err := checkFolder(root)
+		if err == nil {
+			err = walk(root, skipped, true, func(path, rel string, info fs.FileInfo) {
+				id, known := byPath[key{ri, rel}]
+				if known {
+					d := idx.Docs[id]
+					modified := info.ModTime().UnixNano()
+					if d.Size == info.Size() && d.Modified == modified && modified < racy {
+						keep[id] = true
+						return
+					}
+				}
+				text, err := readNote(path)
+				if err != nil {
+					skipped(Skip{Path: path, Reason: "cannot read", Files: 1, Err: err})
+					return
+				}
+				if known {
+					ch.Changed++
+				} else {
+					ch.Added++
+				}
+				idx.add(ri, rel, text, info)
+			})
 		}
-		text, err := readNote(path)
 		if err != nil {
-			skipped(Skip{Path: path, Reason: "cannot read", Files: 1, Err: err})
-			return
+			// walk fails only when it cannot read the folder itself, before
+			// any of its notes has been added.
+			var pe *fs.PathError
+			if errors.As(err, &pe) {
+				err = pe.Err
+			}
+			offline[ri] = true
+			ch.Offline = append(ch.Offline, fmt.Errorf("cannot read the notes folder %s: %w", root, err))
+			continue
 		}
-		if known {
-			ch.Changed++
-		} else {
-			ch.Added++
+		scannedAt[ri] = scanned
+	}
+	if len(offline) == len(idx.Roots) {
+		return Changes{}, ch.Offline[0]
+	}
+	for id, d := range idx.Docs[:old] {
+		if offline[d.Root] {
+			keep[id] = true
 		}
-		idx.add(rel, text, info)
-	})
-	if err != nil {
-		// walk fails only when it cannot read the notes folder itself,
-		// before any note has been added.
-		return Changes{}, err
 	}
 	// Notes read again were added anew, so their old entries go along with
 	// those of the notes that are gone.
@@ -350,8 +410,27 @@ func (idx *Index) Update(skipped func(Skip)) (Changes, error) {
 	}
 	ch.Removed = dropped - ch.Changed
 	idx.remove(drop, dropped)
-	idx.Scanned = scanned.UnixNano()
+	idx.offline = offline
+	idx.Scanned = scannedAt
 	return ch, nil
+}
+
+// checkFolder returns an error unless dir is a folder that exists.
+func checkFolder(dir string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("not a directory")
+	}
+	return nil
+}
+
+// online reports whether the note doc is in a folder the last Update could
+// read.
+func (idx *Index) online(doc Doc) bool {
+	return !idx.offline[doc.Root]
 }
 
 // remove deletes the n documents marked in drop, renumbering the rest in
@@ -422,11 +501,12 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-func (idx *Index) add(rel, text string, info fs.FileInfo) {
+func (idx *Index) add(root int, rel, text string, info fs.FileInfo) {
 	tokens := Tokenize(text)
 	title := Tokenize(titleText(rel, text))
 	id := int32(len(idx.Docs))
 	idx.Docs = append(idx.Docs, Doc{
+		Root:        root,
 		Path:        rel,
 		Length:      len(tokens),
 		TitleLength: len(title),
@@ -497,11 +577,11 @@ type Options struct {
 	// empty bound leaves that side open. A note known only to be from a
 	// year or month is included only if all of it lies between them.
 	From, To string
-	// Folders limits the search to notes anywhere under a folder matching
-	// one of these patterns, as made by FolderPattern: slash-separated paths
-	// relative to the notes folder, ignoring case, where a part may use the
-	// wildcards of path.Match and "**" stands for any number of folders.
-	Folders []string
+	// Folders limits the search to notes anywhere under one of these
+	// folders, as made by FolderPattern: slash-separated paths relative to an
+	// indexed folder, ignoring case, where a part may use the wildcards of
+	// path.Match and "**" stands for any number of folders.
+	Folders []Folder
 	// Since, if not zero, limits the search to notes last changed at or after
 	// it, as ChangedSince makes it, and puts the most recently changed notes
 	// first: a note containing more of the different query words and phrases
@@ -526,6 +606,9 @@ func (idx *Index) Find(query string, opt Options, limit int) []Result {
 		}
 	}
 	allowed := func(doc int32) bool {
+		if !idx.online(idx.Docs[doc]) {
+			return false
+		}
 		first, last := dateBounds(idx.Docs[doc].Date)
 		if opt.From != "" && first < opt.From || opt.To != "" && last > opt.To {
 			return false
@@ -542,7 +625,7 @@ func (idx *Index) Find(query string, opt Options, limit int) []Result {
 			return true
 		}
 		for _, f := range opt.Folders {
-			if inFolder(idx.Docs[doc].Path, f) {
+			if f.has(idx.Docs[doc]) {
 				return true
 			}
 		}
@@ -556,7 +639,7 @@ func (idx *Index) Find(query string, opt Options, limit int) []Result {
 func (idx *Index) HasTag(tag string) bool {
 	tag = normTag(tag)
 	for _, d := range idx.Docs {
-		if hasTag(d.Tags, tag) {
+		if idx.online(d) && hasTag(d.Tags, tag) {
 			return true
 		}
 	}
@@ -633,7 +716,7 @@ func (idx *Index) search(query string, limit int, words map[string]*Postings, to
 			continue
 		}
 		results = append(results, Result{
-			Path:     filepath.Join(idx.Root, filepath.FromSlash(idx.Docs[id].Path)),
+			Path:     idx.Path(idx.Docs[id]),
 			Score:    s,
 			Matched:  matched[id],
 			Date:     idx.Docs[id].Date,
@@ -799,7 +882,11 @@ func Load(path string) (*Index, error) {
 		return nil, fmt.Errorf("reading index %s: %w", path, err)
 	}
 	if idx.Version != formatVersion {
-		return nil, &VersionError{Path: path, Root: idx.Root}
+		roots := idx.Roots
+		if len(roots) == 0 && idx.Root != "" {
+			roots = []string{idx.Root}
+		}
+		return nil, &VersionError{Path: path, Roots: roots}
 	}
 	return &idx, nil
 }
@@ -807,8 +894,8 @@ func Load(path string) (*Index, error) {
 // VersionError is returned by Load for an index written by a different
 // version of trawl, which has to be built again.
 type VersionError struct {
-	Path string
-	Root string // the notes folder the old index was built from, if known
+	Path  string
+	Roots []string // the folders the old index was built from, if known
 }
 
 func (e *VersionError) Error() string {

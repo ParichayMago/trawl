@@ -54,7 +54,7 @@ func sameIndex(t *testing.T, a, b *Index) {
 					e.TitleWord[w] = ps.positions(i)
 				}
 			}
-			out[d.Path] = e
+			out[idx.Path(d)] = e
 		}
 		return out
 	}
@@ -80,7 +80,7 @@ func TestUpdateReadsOnlyWhatChanged(t *testing.T) {
 		"e.md":         "# Echo\nglacier echo",
 	})
 	age(t, root)
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,10 +97,10 @@ func TestUpdateReadsOnlyWhatChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Changes{Added: 1, Changed: 1, Removed: 2}); ch != want {
+	if want := (Changes{Added: 1, Changed: 1, Removed: 2}); !reflect.DeepEqual(ch, want) {
 		t.Errorf("Update = %+v, want %+v", ch, want)
 	}
-	fresh, err := Build(root, nil)
+	fresh, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestUpdateSurvivesSaveAndLoad(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{"x.md": "hello world", "y.md": "hello again"})
 	age(t, root)
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestUpdateSurvivesSaveAndLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ch, err := loaded.Update(nil); err != nil || ch != (Changes{Removed: 1}) {
+	if ch, err := loaded.Update(nil); err != nil || !reflect.DeepEqual(ch, Changes{Removed: 1}) {
 		t.Fatalf("Update after Load = %+v, %v", ch, err)
 	}
 	if got := loaded.Search("hello", 0); len(got) != 1 || filepath.Base(got[0].Path) != "y.md" {
@@ -162,7 +162,7 @@ func TestUpdateRereadsNotesModifiedAroundTheLastScan(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{"x.md": "one cat"})
 	p := filepath.Join(root, "x.md")
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestUpdateRereadsNotesModifiedAroundTheLastScan(t *testing.T) {
 func TestUpdateWithoutNotesFolder(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "notes")
 	writeFiles(t, root, map[string]string{"x.md": "hello"})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,11 +199,11 @@ func TestUpdateWithoutNotesFolder(t *testing.T) {
 func TestUpdateOnUnreadableNotesFolder(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{"x.md": "hello", "sub/y.md": "hello"})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, err := Build(root, nil)
+	before, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

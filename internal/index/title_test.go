@@ -52,7 +52,7 @@ func TestSearchTitles(t *testing.T) {
 		"apart.md":         "# Ice and core samples\nIce core everywhere in the text.",
 		"methane.md":       "# Ice core methane\nText.",
 	})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

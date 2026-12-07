@@ -52,7 +52,7 @@ func TestBuildIndexesNotesOnly(t *testing.T) {
 		".obsidian/notes.md":  "hidden dir",
 		"2016/deep/nested.md": "delta",
 	})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestBuildReportsEverySkip(t *testing.T) {
 	}
 
 	var skips []Skip
-	idx, err := Build(root, func(s Skip) { skips = append(skips, s) })
+	idx, err := Build([]string{root}, func(s Skip) { skips = append(skips, s) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestBuildRejectsFile(t *testing.T) {
 	if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Build(f, nil); err == nil {
+	if _, err := Build([]string{f}, nil); err == nil {
 		t.Fatal("Build on a file succeeded, want error")
 	}
 }
@@ -160,7 +160,7 @@ func TestSearchRanking(t *testing.T) {
 		"both.md":    "tomato and basil in the garden",
 		"nothing.md": "meeting about the budget",
 	})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestSearchNotesWithAllWordsComeFirst(t *testing.T) {
 		"2023/liver.md":       "liver liver liver",
 		"2024/other.md":       "nothing relevant here",
 	})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestSearchNotesWithAllWordsComeFirst(t *testing.T) {
 func TestSearchRepeatedQueryWordCountsOnce(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{"a.md": "tax return", "b.md": "other"})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestSearchRepeatedQueryWordCountsOnce(t *testing.T) {
 func TestSaveLoadRoundTrip(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{"2020/x.md": "hello world", "2021/y.txt": "hello again"})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func TestSearchPhrase(t *testing.T) {
 		"wrapped.md":  "the deepest ice\ncore ever drilled",
 		"reversed.md": "core ice",
 	})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func TestSearchRequiredAndExcluded(t *testing.T) {
 		"icecore.md":  "Permafrost roads near the ice core site.",
 		"iceapart.md": "Permafrost roads; ice on one, core samples on the other.",
 	})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

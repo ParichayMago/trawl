@@ -45,7 +45,7 @@ func TestFindWithTags(t *testing.T) {
 		"e.md": "---\ntags: [interview, methane]\n---\n# Methane permafrost talk\nPermafrost and methane.",
 		"f.md": "---\ntags: [project/ice-core]\n---\nCores.",
 	})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

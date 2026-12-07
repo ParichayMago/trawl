@@ -19,8 +19,9 @@ import (
 const usage = `trawl: search a folder of notes from the terminal.
 
 Usage:
-  trawl index [--index FILE] [--skipped] DIR
-                                     build the index for the notes in DIR;
+  trawl index [--index FILE] [--skipped] DIR...
+                                     build one index for the notes in all
+                                     the DIRs;
                                      --skipped lists files left out and why;
                                      needed once: each search first reads
                                      the notes added or changed since and
@@ -38,7 +39,7 @@ Usage:
                                      within that span (DATE is a year, month
                                      or day: 2019, 2019-03 or 2019-03-12);
                                      --in only at notes under FOLDER, which
-                                     counts from the notes folder and may
+                                     counts from each indexed DIR and may
                                      use * for one folder, ** for any number;
                                      --changed only at notes changed since
                                      WHEN (today, 3d, 2w or a DATE), newest
@@ -150,8 +151,8 @@ func runIndex(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return 2
 	}
-	if len(dirs) != 1 {
-		fmt.Fprintln(stderr, "usage: trawl index [--index FILE] [--skipped] DIR")
+	if len(dirs) == 0 {
+		fmt.Fprintln(stderr, "usage: trawl index [--index FILE] [--skipped] DIR...")
 		return 2
 	}
 
@@ -169,7 +170,7 @@ func runIndex(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "trawl: skipping %s\n", line)
 		}
 	}
-	idx, err := index.Build(dirs[0], onSkip)
+	idx, err := index.Build(dirs, onSkip)
 	if err != nil {
 		fmt.Fprintf(stderr, "trawl: %v\n", err)
 		return 1
@@ -178,7 +179,19 @@ func runIndex(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "trawl: writing index: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Indexed %d %s from %s into %s\n", len(idx.Docs), plural(len(idx.Docs), "note", "notes"), idx.Root, *indexPath)
+	if len(idx.Roots) == 1 {
+		fmt.Fprintf(stdout, "Indexed %d %s from %s into %s\n", len(idx.Docs), plural(len(idx.Docs), "note", "notes"), idx.Roots[0], *indexPath)
+	} else {
+		perRoot := make([]int, len(idx.Roots))
+		for _, d := range idx.Docs {
+			perRoot[d.Root]++
+		}
+		var from []string
+		for i, r := range idx.Roots {
+			from = append(from, fmt.Sprintf("%d from %s", perRoot[i], r))
+		}
+		fmt.Fprintf(stdout, "Indexed %d %s into %s: %s\n", len(idx.Docs), plural(len(idx.Docs), "note", "notes"), *indexPath, strings.Join(from, ", "))
+	}
 	if skippedFiles > 0 || unreadableDirs > 0 {
 		msg := fmt.Sprintf("Skipped %d %s", skippedFiles, plural(skippedFiles, "file", "files"))
 		if unreadableDirs > 0 {
@@ -247,11 +260,12 @@ func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 // loadCurrent loads the index at indexPath and brings it up to date with the
-// notes folder, reading only the notes added or changed since it was last
+// indexed folders, reading only the notes added or changed since it was last
 // brought up to date and dropping the deleted ones, then saves it if
 // anything changed. An index written by another version of trawl is built
-// again from scratch. It reports any problem to stderr and returns false if
-// there is no index to search.
+// again from scratch. It reports any problem to stderr, including folders
+// that cannot be read and so are left out of the search, and returns false
+// if there is no index to search.
 func loadCurrent(indexPath string, stderr io.Writer) (*index.Index, bool) {
 	onSkip := func(s index.Skip) {
 		if s.Err != nil {
@@ -265,8 +279,8 @@ func loadCurrent(indexPath string, stderr io.Writer) (*index.Index, bool) {
 	case errors.Is(err, index.ErrNoIndex):
 		fmt.Fprintf(stderr, "trawl: no index at %s; run \"trawl index DIR\" first\n", indexPath)
 		return nil, false
-	case errors.As(err, &old) && old.Root != "":
-		if idx, err = index.Build(old.Root, onSkip); err != nil {
+	case errors.As(err, &old) && len(old.Roots) > 0:
+		if idx, err = index.Build(old.Roots, onSkip); err != nil {
 			fmt.Fprintf(stderr, "trawl: rebuilding the index: %v\n", err)
 			return nil, false
 		}
@@ -281,6 +295,9 @@ func loadCurrent(indexPath string, stderr io.Writer) (*index.Index, bool) {
 			return nil, false
 		}
 		changed = ch.Any()
+		for _, err := range ch.Offline {
+			fmt.Fprintf(stderr, "trawl: %v; searching the other folders\n", err)
+		}
 	}
 	if changed {
 		// The index in memory is current either way, so a failure here only
@@ -302,7 +319,7 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&tags, "tag", "look only at notes tagged `TAG` in their front matter (repeat for several)")
 	from := fs.String("from", "", "look only at notes dated on or after `DATE` (2019, 2019-03 or 2019-03-12)")
 	to := fs.String("to", "", "look only at notes dated on or before `DATE` (2021 means to the end of 2021)")
-	fs.Var(&folders, "in", "look only at notes under `FOLDER`, relative to the notes folder; * matches any one folder and ** any number (repeat for several)")
+	fs.Var(&folders, "in", "look only at notes under `FOLDER`, relative to each indexed folder; * matches any one folder and ** any number (repeat for several)")
 	changed := fs.String("changed", "", "look only at notes changed since `WHEN`: today, 3d or 2w (counting today), or a date such as 2026-12-01; newest first")
 	words, err := parseInterspersed(fs, args, unknownFlag(fs))
 	if err != nil {
@@ -352,7 +369,7 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	cwd, _ := os.Getwd()
-	var patterns []string
+	var patterns []index.Folder
 	for _, f := range folders {
 		p, err := idx.FolderPattern(f, cwd)
 		if err != nil {
@@ -360,9 +377,14 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		if !idx.HasFolder(p) {
-			fmt.Fprintf(stderr, "trawl: no notes under %s in %s", f, idx.Root)
-			if !strings.ContainsAny(p, "*?[") {
-				fmt.Fprintf(stderr, "; for folders named %s at any depth use --in '**/%s'", path.Base(p), path.Base(p))
+			in := strings.Join(idx.Roots, " or ")
+			if p.Root >= 0 {
+				in = idx.Roots[p.Root]
+			}
+			fmt.Fprintf(stderr, "trawl: no notes under %s in %s", f, in)
+			if p.Pattern != "" && !strings.ContainsAny(p.Pattern, "*?[") {
+				base := path.Base(p.Pattern)
+				fmt.Fprintf(stderr, "; for folders named %s at any depth use --in '**/%s'", base, base)
 			}
 			fmt.Fprintln(stderr)
 			return 1

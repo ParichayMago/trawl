@@ -39,27 +39,43 @@ func TestInFolder(t *testing.T) {
 	}
 }
 
+// anywhere makes Folders that count from every indexed folder.
+func anywhere(patterns ...string) []Folder {
+	var out []Folder
+	for _, p := range patterns {
+		out = append(out, Folder{Root: -1, Pattern: p})
+	}
+	return out
+}
+
 func TestFolderPattern(t *testing.T) {
-	idx := &Index{Root: "/home/me/notes"}
-	cases := []struct{ folder, cwd, want string }{
-		{"2019", "/tmp", "2019"},
-		{"2019/interviews/", "/tmp", "2019/interviews"},
-		{"/home/me/notes/2019/interviews", "/tmp", "2019/interviews"},
-		{".", "/home/me/notes/2019", "2019"},
-		{"./interviews", "/home/me/notes/2019", "2019/interviews"},
-		{"../2020", "/home/me/notes/2019", "2020"},
-		{"/home/me/notes", "/tmp", ""},
-		{"**/drafts", "/tmp", "**/drafts"},
+	idx := &Index{Roots: []string{"/home/me/notes", "/home/me/transcripts"}}
+	cases := []struct {
+		folder, cwd string
+		want        Folder
+	}{
+		{"2019", "/tmp", Folder{-1, "2019"}},
+		{"2019/interviews/", "/tmp", Folder{-1, "2019/interviews"}},
+		{"/home/me/notes/2019/interviews", "/tmp", Folder{0, "2019/interviews"}},
+		{".", "/home/me/notes/2019", Folder{0, "2019"}},
+		{"./interviews", "/home/me/notes/2019", Folder{0, "2019/interviews"}},
+		{"../2020", "/home/me/notes/2019", Folder{0, "2020"}},
+		{"/home/me/notes", "/tmp", Folder{0, ""}},
+		{"**/drafts", "/tmp", Folder{-1, "**/drafts"}},
+		{"/home/me/transcripts", "/tmp", Folder{1, ""}},
+		{"./2019", "/home/me/transcripts", Folder{1, "2019"}},
+		{"../notes/2019", "/home/me/transcripts", Folder{0, "2019"}},
+		{"transcripts", "/home/me", Folder{-1, "transcripts"}},
 	}
 	for _, c := range cases {
 		got, err := idx.FolderPattern(c.folder, c.cwd)
 		if err != nil || got != c.want {
-			t.Errorf("FolderPattern(%q, %q) = %q, %v; want %q", c.folder, c.cwd, got, err, c.want)
+			t.Errorf("FolderPattern(%q, %q) = %v, %v; want %v", c.folder, c.cwd, got, err, c.want)
 		}
 	}
-	for _, bad := range [][2]string{{"/home/me/other", "/tmp"}, {"..", "/home/me/notes"}, {"./x", "/tmp"}, {"2019/[", "/tmp"}} {
+	for _, bad := range [][2]string{{"/home/me/other", "/tmp"}, {"..", "/home/me/notes"}, {"./x", "/tmp"}, {"2019/[", "/tmp"}, {"/home/me/transcripts-old", "/tmp"}} {
 		if got, err := idx.FolderPattern(bad[0], bad[1]); err == nil {
-			t.Errorf("FolderPattern(%q, %q) = %q, want an error", bad[0], bad[1], got)
+			t.Errorf("FolderPattern(%q, %q) = %v, want an error", bad[0], bad[1], got)
 		}
 	}
 }
@@ -75,13 +91,13 @@ func TestFindInFolders(t *testing.T) {
 		"drafts/f.md":          "permafrost",
 		"g.md":                 "permafrost",
 	})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	names := func(q string, folders ...string) []string {
 		var out []string
-		for _, r := range idx.Find(q, Options{Folders: folders}, 0) {
+		for _, r := range idx.Find(q, Options{Folders: anywhere(folders...)}, 0) {
 			rel, _ := filepath.Rel(root, r.Path)
 			out = append(out, filepath.ToSlash(rel))
 		}
@@ -104,7 +120,7 @@ func TestFindInFolders(t *testing.T) {
 			t.Errorf("Find(%q, folders %q) = %v, want %v", c.query, c.folders, got, c.want)
 		}
 	}
-	if !idx.HasFolder("**/drafts") || idx.HasFolder("2021") || idx.HasFolder("interviews") {
+	if !idx.HasFolder(Folder{-1, "**/drafts"}) || idx.HasFolder(Folder{-1, "2021"}) || idx.HasFolder(Folder{-1, "interviews"}) {
 		t.Error("HasFolder gives wrong answers")
 	}
 }

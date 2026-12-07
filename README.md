@@ -1,4 +1,4 @@
-Trawl: search my notes folder from the terminal.
+Trawl: search my notes folders from the terminal.
 
 ## Install
 
@@ -10,16 +10,27 @@ Build the index once:
 
     trawl index ~/notes
 
+To search more than one folder, give them all; every search then goes
+through all of them, and the results show each note's full path, so you can
+tell where it lives:
+
+    trawl index ~/notes ~/transcripts
+
+The folders can be anywhere, but one can't be inside another.
+
 After that there is no need to run it again. Each search first catches up
-with the notes folder: it reads the notes added or changed since the last
+with every folder: it reads the notes added or changed since the last
 search (going by each file's size and modification time), drops the ones
 that were deleted, and saves the result, so the rest of the notes are not
-read again. A note that can't be read is left out with a warning. If the
-notes folder itself is gone, for example because it lives on a drive that
-isn't mounted, the search stops with an error instead of reporting no notes.
-An index made by an older version of trawl is rebuilt by the next search.
-Run `trawl index` again only to index a different folder, or to see what is
-skipped with `--skipped`.
+read again. A note that can't be read is left out with a warning. If a
+folder itself is gone, for example because it lives on a drive that isn't
+mounted, the search warns about it and goes through the other folders; the
+folder's notes stay in the index and are back in searches, without being
+read again, as soon as the folder is. If no folder can be read, the search
+stops with an error instead of reporting no notes. An index made by an
+older version of trawl is rebuilt by the next search. Run `trawl index`
+again only to change which folders are indexed (name them all again), or to
+see what is skipped with `--skipped`.
 
 Then search; the best matching notes come first:
 
@@ -130,7 +141,8 @@ it may be from outside those months. Listings show such a note's date as
 month.
 
 To stay inside a folder, add `--in`. The folder counts from your notes
-folder and includes everything below it:
+folder (from each of them, if you indexed several) and includes everything
+below it:
 
     trawl search permafrost --in 2019
     trawl search permafrost --in 2019/interviews
@@ -146,8 +158,10 @@ Keep the quotes around wildcards; otherwise, when you are inside your notes
 folder, the shell expands them before trawl sees them. Give `--in` more than
 once to search several folders. Case doesn't matter. An absolute path or one
 starting with `.` or `..` counts from where you are instead, so
-`trawl search permafrost --in .` searches the folder you're in. As with tags
-and dates, `--in` with no search words lists every note in the folder.
+`trawl search permafrost --in .` searches the folder you're in, and with
+several indexed folders `--in ~/transcripts` keeps to just that one, while
+`--in ~/transcripts/2019` keeps to its 2019 folder. As with tags and dates,
+`--in` with no search words lists every note in the folder.
 
 To see what you worked on lately, add `--changed`. It looks only at the
 notes changed since a moment you give, whatever their date, and lists the

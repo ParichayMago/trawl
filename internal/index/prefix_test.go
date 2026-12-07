@@ -33,7 +33,7 @@ func TestSearchPrefix(t *testing.T) {
 		"2021/glaze.md":            "A glaze of ice coring today.",
 		"2021/Glacial lakes.md":    "Lakes.",
 	})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,11 +58,11 @@ func TestSearchPrefix(t *testing.T) {
 		{`"ice cor*"`, Options{}, []string{"glaciology.md", "glaze.md"}},
 		{`"ice core*"`, Options{}, []string{"glaciology.md"}},
 		{"glaci*", Options{Titles: true}, []string{"Glacial lakes.md", "glacier.md", "glaciers.md", "glaciology.md"}},
-		{"primer glaci*", Options{Titles: true, Folders: []string{"2020"}}, []string{"glaciology.md"}},
+		{"primer glaci*", Options{Titles: true, Folders: anywhere("2020")}, []string{"glaciology.md"}},
 		{"glaci*", Options{Tags: []string{"field"}}, []string{"glacier.md", "glaciers.md"}},
 		{"glaci*", Options{From: "2019-06-01", To: "2020-12-31"}, []string{"glaciers.md", "glaciology.md"}},
-		{"glaci*", Options{Folders: []string{"2020"}}, []string{"glaciology.md"}},
-		{"-glaci*", Options{Folders: []string{"2020"}}, []string{"englacial.md"}},
+		{"glaci*", Options{Folders: anywhere("2020")}, []string{"glaciology.md"}},
+		{"-glaci*", Options{Folders: anywhere("2020")}, []string{"englacial.md"}},
 		{"zzz*", Options{}, nil},
 	} {
 		if got := names(c.query, c.opt); !reflect.DeepEqual(got, c.want) {

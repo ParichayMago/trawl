@@ -82,7 +82,7 @@ func TestFindDatesByYearFolder(t *testing.T) {
 		"2017/03/box.md":         "schrödinger",
 		"2017/2017-06-01-lab.md": "schrödinger",
 	})
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestFindKeepsChangedDayInsideYearFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	idx, err := Build(root, nil)
+	idx, err := Build([]string{root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
