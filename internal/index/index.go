@@ -25,8 +25,9 @@ import (
 // each note's size and modification time for Update; version 8 dates notes
 // by their year folders; version 9 keeps the modification day when it falls
 // within the year folder's year; version 10 indexes several folders; version
-// 11 puts a header with the folders and a checksum before the index.
-const formatVersion = 11
+// 11 puts a header with the folders and a checksum before the index; version
+// 12 folds accents and keeps combining marks inside words.
+const formatVersion = 12
 
 // BM25 parameters; these are the commonly used defaults.
 const (
@@ -138,17 +139,19 @@ func IsNote(name string) bool {
 	return noteExtensions[strings.ToLower(filepath.Ext(name))]
 }
 
-// Tokenize lowercases text and splits it into runs of letters and digits.
+// Tokenize splits text into words, runs of letters and digits along with the
+// accents and other marks written on them, and folds each one (see fold).
 func Tokenize(text string) []string {
+	rs := []rune(text)
 	var tokens []string
-	for _, f := range strings.FieldsFunc(text, isSeparator) {
-		tokens = append(tokens, strings.ToLower(f))
+	for _, span := range tokenSpans(rs) {
+		tokens = append(tokens, fold(string(rs[span[0]:span[1]])))
 	}
 	return tokens
 }
 
 func isSeparator(r rune) bool {
-	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)
 }
 
 // Skip describes something under the notes folder that Build left out.
@@ -873,7 +876,7 @@ func Snippet(path, query string, width int) (int, string) {
 	for sc.Scan() {
 		line := []rune(strings.TrimSpace(sc.Text()))
 		for _, span := range tokenSpans(line) {
-			tokens = append(tokens, token{len(lines), span, strings.ToLower(string(line[span[0]:span[1]]))})
+			tokens = append(tokens, token{len(lines), span, fold(string(line[span[0]:span[1]]))})
 		}
 		lines = append(lines, line)
 	}
@@ -943,12 +946,13 @@ func Snippet(path, query string, width int) (int, string) {
 }
 
 // tokenSpans returns the [start, end) rune offsets of the tokens in line,
-// split the same way as Tokenize.
+// split the same way as Tokenize. A mark that follows no letter or digit
+// belongs to no word.
 func tokenSpans(line []rune) [][2]int {
 	var spans [][2]int
 	start := -1
 	for i, r := range line {
-		if isSeparator(r) {
+		if isSeparator(r) || start < 0 && unicode.IsMark(r) {
 			if start >= 0 {
 				spans = append(spans, [2]int{start, i})
 				start = -1

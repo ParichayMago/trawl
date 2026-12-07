@@ -95,7 +95,7 @@ func Searchable(query string) bool {
 func queryTokens(text []rune) []string {
 	var words []string
 	for _, span := range tokenSpans(text) {
-		w := strings.ToLower(string(text[span[0]:span[1]]))
+		w := fold(string(text[span[0]:span[1]]))
 		if span[1] < len(text) && text[span[1]] == '*' {
 			w += "*"
 		}

@@ -34,7 +34,7 @@ func paths(idx *Index) []string {
 
 func TestTokenize(t *testing.T) {
 	got := Tokenize("# Café plans, 2019-03: buy *Bread* & tea!")
-	want := []string{"café", "plans", "2019", "03", "buy", "bread", "tea"}
+	want := []string{"cafe", "plans", "2019", "03", "buy", "bread", "tea"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Tokenize = %q, want %q", got, want)
 	}

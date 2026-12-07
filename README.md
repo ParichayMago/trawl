@@ -39,6 +39,13 @@ Then search; the best matching notes come first:
     trawl search dentist floss
     trawl search -n 3 lisbon trip
 
+Case and accents don't matter, so `muller` finds Müller and `Müller` finds
+Muller; likewise `besancon` and Besançon, `lefevre` and Lefèvre. Letters that
+are usually spelled out without their accent count as spelled out: `strasse`
+finds Straße, `soren` finds Søren, `coeur` finds cœur. This holds however
+the accent was written, including text pasted from a PDF, where an ö often
+arrives as an o followed by a separate accent mark, and ligatures such as ﬁ.
+
 To find words standing together, put them in quotes. Only notes containing
 the exact phrase are listed:
 
