@@ -1,1 +1,30 @@
 Trawl: search my notes folder from the terminal.
+
+## Install
+
+    go install .
+
+## Use
+
+Build the index once (run it again whenever you want new or changed notes picked up):
+
+    trawl index ~/notes
+
+Then search; the best matching notes come first:
+
+    trawl search dentist floss
+    trawl search -n 3 lisbon trip
+
+Each hit shows its score, the full path to the note, and the first line that
+contains one of your words.
+
+Trawl indexes `.md`, `.markdown`, `.txt` and `.text` files in every subfolder,
+skipping hidden files and folders such as `.git` or `.obsidian`. Matching is
+case-insensitive on whole words, and results are ranked with BM25.
+
+## Where the index lives
+
+By default the index is `trawl/index.gob` inside your user cache folder
+(`$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches` on macOS).
+To put it somewhere else, pass `--index FILE` to both commands, or set
+`TRAWL_INDEX=FILE` in your environment.

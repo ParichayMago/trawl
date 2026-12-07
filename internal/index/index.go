@@ -1,0 +1,293 @@
+// Package index builds, stores and searches a full-text index of a notes folder.
+package index
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/gob"
+	"errors"
+	"fmt"
+	"io/fs"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"unicode"
+)
+
+// formatVersion changes whenever the on-disk layout changes, so an old index
+// is rejected with a clear message instead of being misread.
+const formatVersion = 1
+
+// BM25 parameters; these are the commonly used defaults.
+const (
+	k1 = 1.2
+	b  = 0.75
+)
+
+var noteExtensions = map[string]bool{
+	".md":       true,
+	".markdown": true,
+	".txt":      true,
+	".text":     true,
+}
+
+// Doc is one indexed note.
+type Doc struct {
+	Path   string // relative to Index.Root, slash-separated
+	Length int    // number of tokens
+}
+
+// Posting records how often a term occurs in one document.
+type Posting struct {
+	Doc   int32
+	Count int32
+}
+
+// Index is an inverted index over the notes under Root.
+type Index struct {
+	Version  int
+	Root     string
+	Docs     []Doc
+	Postings map[string][]Posting
+	TotalLen int64
+}
+
+// Result is one search hit.
+type Result struct {
+	Path  string // absolute path to the note
+	Score float64
+}
+
+// IsNote reports whether a file name looks like a note trawl should index.
+func IsNote(name string) bool {
+	return noteExtensions[strings.ToLower(filepath.Ext(name))]
+}
+
+// Tokenize lowercases text and splits it into runs of letters and digits.
+func Tokenize(text string) []string {
+	var tokens []string
+	for _, f := range strings.FieldsFunc(text, isSeparator) {
+		tokens = append(tokens, strings.ToLower(f))
+	}
+	return tokens
+}
+
+func isSeparator(r rune) bool {
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+}
+
+// Build walks root and indexes every note file beneath it. Hidden files and
+// directories (such as .git or .obsidian) are skipped. Files that cannot be
+// read are reported to warn, if non-nil, and left out.
+func Build(root string, warn func(path string, err error)) (*Index, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(absRoot)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", absRoot)
+	}
+
+	idx := &Index{
+		Version:  formatVersion,
+		Root:     absRoot,
+		Postings: make(map[string][]Posting),
+	}
+	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if path == absRoot {
+				return err
+			}
+			if warn != nil {
+				warn(path, err)
+			}
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if path != absRoot && strings.HasPrefix(d.Name(), ".") {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || !IsNote(d.Name()) {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if warn != nil {
+				warn(path, err)
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(absRoot, path)
+		if err != nil {
+			return err
+		}
+		idx.add(filepath.ToSlash(rel), string(data))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return idx, nil
+}
+
+func (idx *Index) add(rel, text string) {
+	tokens := Tokenize(text)
+	id := int32(len(idx.Docs))
+	idx.Docs = append(idx.Docs, Doc{Path: rel, Length: len(tokens)})
+	idx.TotalLen += int64(len(tokens))
+
+	counts := make(map[string]int32)
+	for _, t := range tokens {
+		counts[t]++
+	}
+	for t, c := range counts {
+		idx.Postings[t] = append(idx.Postings[t], Posting{Doc: id, Count: c})
+	}
+}
+
+// Search ranks notes against the words in query using BM25 and returns at
+// most limit results, best first. A limit of zero or less returns all hits.
+func (idx *Index) Search(query string, limit int) []Result {
+	if len(idx.Docs) == 0 {
+		return nil
+	}
+	n := float64(len(idx.Docs))
+	avgLen := float64(idx.TotalLen) / n
+	if avgLen == 0 {
+		avgLen = 1
+	}
+
+	scores := make(map[int32]float64)
+	seen := make(map[string]bool)
+	for _, term := range Tokenize(query) {
+		if seen[term] {
+			continue
+		}
+		seen[term] = true
+		postings := idx.Postings[term]
+		if len(postings) == 0 {
+			continue
+		}
+		df := float64(len(postings))
+		idf := math.Log(1 + (n-df+0.5)/(df+0.5))
+		for _, p := range postings {
+			tf := float64(p.Count)
+			dl := float64(idx.Docs[p.Doc].Length)
+			scores[p.Doc] += idf * tf * (k1 + 1) / (tf + k1*(1-b+b*dl/avgLen))
+		}
+	}
+
+	results := make([]Result, 0, len(scores))
+	for id, s := range scores {
+		results = append(results, Result{
+			Path:  filepath.Join(idx.Root, filepath.FromSlash(idx.Docs[id].Path)),
+			Score: s,
+		})
+	}
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].Score != results[j].Score {
+			return results[i].Score > results[j].Score
+		}
+		return results[i].Path < results[j].Path
+	})
+	if limit > 0 && len(results) > limit {
+		results = results[:limit]
+	}
+	return results
+}
+
+// Save writes the index to path, creating parent directories as needed. The
+// file is replaced atomically so a failed run never leaves a broken index.
+func (idx *Index) Save(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".trawl-index-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	w := bufio.NewWriter(tmp)
+	if err := gob.NewEncoder(w).Encode(idx); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := w.Flush(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// ErrNoIndex is returned by Load when no index file exists yet.
+var ErrNoIndex = errors.New("no index found")
+
+// Load reads an index previously written by Save.
+func Load(path string) (*Index, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNoIndex
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var idx Index
+	if err := gob.NewDecoder(bufio.NewReader(f)).Decode(&idx); err != nil {
+		return nil, fmt.Errorf("reading index %s: %w", path, err)
+	}
+	if idx.Version != formatVersion {
+		return nil, fmt.Errorf("index %s was written by a different version of trawl; run trawl index again", path)
+	}
+	return &idx, nil
+}
+
+// Snippet returns the first line of the file at path that contains one of the
+// query words, trimmed to at most width runes. It returns "" if the file
+// cannot be read or no line matches.
+func Snippet(path, query string, width int) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	want := make(map[string]bool)
+	for _, t := range Tokenize(query) {
+		want[t] = true
+	}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 0, 64*1024), len(data)+1)
+	for sc.Scan() {
+		line := sc.Text()
+		for _, t := range Tokenize(line) {
+			if want[t] {
+				return shorten(strings.TrimSpace(line), width)
+			}
+		}
+	}
+	return ""
+}
+
+func shorten(s string, width int) string {
+	r := []rune(s)
+	if width <= 0 || len(r) <= width {
+		return s
+	}
+	if width <= 1 {
+		return "…"
+	}
+	return string(r[:width-1]) + "…"
+}

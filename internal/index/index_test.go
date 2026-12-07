@@ -1,0 +1,169 @@
+package index
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func writeFiles(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, body := range files {
+		p := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func paths(idx *Index) []string {
+	var out []string
+	for _, d := range idx.Docs {
+		out = append(out, d.Path)
+	}
+	return out
+}
+
+func TestTokenize(t *testing.T) {
+	got := Tokenize("# Café plans, 2019-03: buy *Bread* & tea!")
+	want := []string{"café", "plans", "2019", "03", "buy", "bread", "tea"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Tokenize = %q, want %q", got, want)
+	}
+}
+
+func TestBuildIndexesNotesOnly(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"2014/a.md":           "alpha",
+		"2015/b.txt":          "beta",
+		"2015/c.MARKDOWN":     "gamma",
+		"2015/image.png":      "not a note",
+		".git/config.txt":     "hidden dir",
+		"2016/.draft.md":      "hidden file",
+		".obsidian/notes.md":  "hidden dir",
+		"2016/deep/nested.md": "delta",
+	})
+	idx, err := Build(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"2014/a.md", "2015/b.txt", "2015/c.MARKDOWN", "2016/deep/nested.md"}
+	if got := paths(idx); !reflect.DeepEqual(got, want) {
+		t.Fatalf("indexed %q, want %q", got, want)
+	}
+}
+
+func TestBuildRejectsFile(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "note.md")
+	if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(f, nil); err == nil {
+		t.Fatal("Build on a file succeeded, want error")
+	}
+}
+
+func TestSearchRanking(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"once.md":    "garden notes. tomato seedlings today, plus some other things to remember later",
+		"often.md":   "Tomato tomato tomato. Tomato harvest.",
+		"both.md":    "tomato and basil in the garden",
+		"nothing.md": "meeting about the budget",
+	})
+	idx, err := Build(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := idx.Search("tomato", 0)
+	if len(got) != 3 {
+		t.Fatalf("got %d results, want 3: %v", len(got), got)
+	}
+	if filepath.Base(got[0].Path) != "often.md" {
+		t.Errorf("best match for tomato = %s, want often.md", got[0].Path)
+	}
+
+	got = idx.Search("Tomato BASIL", 0)
+	if filepath.Base(got[0].Path) != "both.md" {
+		t.Errorf("best match for tomato basil = %s, want both.md", got[0].Path)
+	}
+	if !filepath.IsAbs(got[0].Path) {
+		t.Errorf("result path %s is not absolute", got[0].Path)
+	}
+
+	if got := idx.Search("tomato", 2); len(got) != 2 {
+		t.Errorf("limit 2 returned %d results", len(got))
+	}
+	if got := idx.Search("zucchini", 0); len(got) != 0 {
+		t.Errorf("unknown word returned %v", got)
+	}
+}
+
+func TestSearchRepeatedQueryWordCountsOnce(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"a.md": "tax return", "b.md": "other"})
+	idx, err := Build(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := idx.Search("tax", 0)[0].Score
+	two := idx.Search("tax tax", 0)[0].Score
+	if one != two {
+		t.Errorf("score for \"tax tax\" = %v, want %v", two, one)
+	}
+}
+
+func TestSaveLoadRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"2020/x.md": "hello world", "2021/y.txt": "hello again"})
+	idx, err := Build(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "sub", "dir", "index.gob")
+	if err := idx.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(idx.Search("hello", 0), loaded.Search("hello", 0)) {
+		t.Fatal("loaded index gives different results")
+	}
+	entries, _ := os.ReadDir(filepath.Dir(path))
+	if len(entries) != 1 {
+		t.Errorf("index dir has %d entries, want only the index", len(entries))
+	}
+}
+
+func TestLoadMissing(t *testing.T) {
+	_, err := Load(filepath.Join(t.TempDir(), "none.gob"))
+	if !errors.Is(err, ErrNoIndex) {
+		t.Fatalf("Load missing = %v, want ErrNoIndex", err)
+	}
+}
+
+func TestSnippet(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "n.md")
+	body := "# Title\n\nnothing here\n   We planted Tomatoes and tomato seeds.  \nmore tomato\n"
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := Snippet(p, "tomato", 0), "We planted Tomatoes and tomato seeds."; got != want {
+		t.Errorf("Snippet = %q, want %q", got, want)
+	}
+	if got, want := Snippet(p, "tomato", 10), "We plante…"; got != want {
+		t.Errorf("short Snippet = %q, want %q", got, want)
+	}
+	if got := Snippet(p, "absent", 0); got != "" {
+		t.Errorf("Snippet for absent word = %q", got)
+	}
+}
